@@ -156,6 +156,7 @@ class MainActivity : Activity() {
                 mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
                 // 去掉 UA 里的 "; wv"，让站点按普通 Chrome 对待，减少"请下载 App"的拦截页
                 userAgentString = UA_CHROME
+                allowFileAccess = true
             }
             addJavascriptInterface(Bridge(), "VS")
             webViewClient = object : WebViewClient() {
@@ -678,9 +679,11 @@ class MainActivity : Activity() {
         popup.menu.add("刷新")
         popup.menu.add("复制当前链接")
         popup.menu.add("清空媒体列表")
+        popup.menu.add("内置测试页")
         popup.setOnMenuItemClickListener { menuItem ->
             when (menuItem.title.toString()) {
                 "刷新" -> webView.reload()
+                "内置测试页" -> webView.loadUrl("file:///android_asset/selftest.html")
                 "复制当前链接" -> {
                     val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                     cm.setPrimaryClip(ClipData.newPlainText("url", webView.url ?: ""))

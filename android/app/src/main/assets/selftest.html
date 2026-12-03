@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>自测页</title>
+    <style>
+        body { margin: 0; padding: 16px; font-family: sans-serif; background: #fff; }
+        h1 { font-size: 16px; margin: 0 0 12px; }
+        p { font-size: 13px; color: #5f6368; margin: 0 0 12px; }
+        video { width: 100%; background: #000; border-radius: 8px; }
+        .box { margin-top: 16px; padding: 12px; background: #f1f3f4; border-radius: 8px; font-size: 12px; color: #5f6368; }
+    </style>
+</head>
+<body>
+<h1>播放事件自测</h1>
+<p>点下面的视频开始播放，右下角悬浮球的数字应该从 0 变成 1。</p>
+<video id="v" controls playsinline preload="metadata"
+       src="https://vjs.zencdn.net/v/oceans.mp4"></video>
+<div class="box">
+    这一页同时包含三条干扰项：一张图片、一个空 video、一个无关的 mp3 占位。<br>
+    按「播放过才算」的规则，它们都不应该出现在列表里。
+</div>
+<img src="https://vjs.zencdn.net/v/oceans.png" width="120" alt="cover">
+<video id="empty" preload="none"></video>
+</body>
+</html>
