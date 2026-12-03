@@ -11,7 +11,8 @@ data class MediaItem(
     val poster: String? = null,
     val durationMs: Long = 0L,
     val width: Int = 0,
-    val height: Int = 0
+    val height: Int = 0,
+    val played: Boolean = false
 ) {
     val label: String
         get() = when (kind) {
@@ -100,7 +101,11 @@ data class MediaItem(
                     contentType = o.optString("ct", ""),
                     size = o.optLong("size", 0L),
                     pageUrl = pageUrl,
-                    poster = o.optString("poster", "").takeIf { it.startsWith("http") }
+                    poster = o.optString("poster", "").takeIf { it.startsWith("http") },
+                    durationMs = o.optLong("duration", 0L),
+                    width = o.optInt("width", 0),
+                    height = o.optInt("height", 0),
+                    played = o.optInt("played", 0) == 1
                 )
             }
         } catch (e: Exception) {

@@ -46,16 +46,47 @@ object SnifferScript {
     return '';
   }
 
-  function report(url, ct, size) {
+  function report(url, ct, size, extra) {
     if (!url) return;
     var abs = absolute(String(url));
     if (abs.indexOf('blob:') === 0 || abs.indexOf('data:') === 0) return;
     var k = kindOf(abs, ct);
     if (!k) return;
-    if (seen[abs]) return;
+    if (seen[abs] && !(extra && extra.played)) return;
     seen[abs] = 1;
-    post({ url: abs, kind: k, ct: ct || '', size: size || 0, poster: posterUrl() });
+    var o = { url: abs, kind: k, ct: ct || '', size: size || 0, poster: posterUrl() };
+    if (extra) {
+      if (extra.played) o.played = 1;
+      if (extra.duration) o.duration = extra.duration;
+      if (extra.width) o.width = extra.width;
+      if (extra.height) o.height = extra.height;
+      if (extra.poster) o.poster = extra.poster;
+    }
+    post(o);
   }
+
+  // 只有真的开始播放，才算"用户想看这个视频"
+  function onPlay(e) {
+    try {
+      var v = e.target;
+      if (!v || v.tagName !== 'VIDEO') return;
+      var src = v.currentSrc || v.src || v.getAttribute('src') || '';
+      if (!src) return;
+      if (src.indexOf('blob:') === 0) return;
+      var dur = 0;
+      if (v.duration && isFinite(v.duration)) dur = Math.round(v.duration * 1000);
+      report(src, 'video/mp4', 0, {
+        played: 1,
+        duration: dur,
+        width: v.videoWidth || 0,
+        height: v.videoHeight || 0,
+        poster: v.poster ? absolute(v.poster) : ''
+      });
+    } catch (err) {}
+  }
+
+  document.addEventListener('play', onPlay, true);
+  document.addEventListener('playing', onPlay, true);
 
   var originalFetch = window.fetch;
   if (originalFetch) {

@@ -54,6 +54,7 @@ class MainActivity : Activity() {
     private val metaViews = HashMap<String, TextView>()
     private var pendingDownload: MediaItem? = null
     private var sheetOpen = false
+    private var showAll = false
     private var pagePoster: String? = null
     private val probeQueue = java.util.concurrent.Executors.newSingleThreadExecutor()
 
@@ -166,6 +167,7 @@ class MainActivity : Activity() {
                     super.onPageStarted(view, url, favicon)
                     items.clear()
                     pagePoster = null
+                    showAll = false
                     refreshFab()
                     if (sheetOpen) renderRows()
                     this@MainActivity.progress.visibility = View.VISIBLE
@@ -331,7 +333,21 @@ class MainActivity : Activity() {
     }
 
     private fun addItem(item: MediaItem) {
-        if (items.containsKey(item.url)) return
+        val existing = items[item.url]
+        if (existing != null) {
+            if (item.played && !existing.played) {
+                items[item.url] = existing.copy(
+                    played = true,
+                    durationMs = if (item.durationMs > 0) item.durationMs else existing.durationMs,
+                    width = if (item.width > 0) item.width else existing.width,
+                    height = if (item.height > 0) item.height else existing.height,
+                    poster = item.poster ?: existing.poster
+                )
+                refreshFab()
+                if (sheetOpen) renderRows()
+            }
+            return
+        }
         if (items.size >= 40) return
         val fixed = if (item.poster.isNullOrBlank() && pagePoster != null) {
             item.copy(poster = pagePoster)
@@ -456,7 +472,8 @@ class MainActivity : Activity() {
             if (sheetOpen) hideSheet()
             return
         }
-        fab.text = items.size.toString()
+        val playedCount = items.values.count { it.played }
+        fab.text = if (playedCount > 0) playedCount.toString() else items.size.toString()
         fab.visibility = if (sheetOpen) View.GONE else View.VISIBLE
     }
 
@@ -484,13 +501,22 @@ class MainActivity : Activity() {
     private fun renderRows() {
         listBox.removeAllViews()
         metaViews.clear()
-        sheetTitle.text = "找到 " + items.size + " 个视频"
 
-        val sorted = items.values.sortedWith(
-            compareByDescending<MediaItem> { it.height }.thenByDescending { it.size }
+        val played = items.values.filter { it.played }
+        val others = items.values.filter { !it.played }
+        if (showAll) {
+            sheetTitle.text = "全部 " + items.size + " 个媒体"
+        } else {
+            sheetTitle.text = "已播放 " + played.size + " 个视频"
+        }
+
+        val visible = (if (showAll) played + others else played).sortedWith(
+            compareByDescending<MediaItem> { it.played }
+                .thenByDescending { it.height }
+                .thenByDescending { it.size }
         )
 
-        sorted.forEach { item ->
+        visible.forEach { item ->
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
@@ -550,7 +576,42 @@ class MainActivity : Activity() {
             row.addView(action)
             listBox.addView(row)
         }
+
+        if (!showAll && played.isEmpty() && others.isNotEmpty()) {
+            listBox.addView(
+                hintRow("点开视频开始播放，这里才会出现") {}
+            )
+            listBox.addView(
+                hintRow("查看全部 " + others.size + " 个疑似媒体  ›") {
+                    showAll = true
+                    renderRows()
+                }
+            )
+        } else if (!showAll && others.isNotEmpty()) {
+            listBox.addView(
+                hintRow("另有 " + others.size + " 个未播放的  ›") {
+                    showAll = true
+                    renderRows()
+                }
+            )
+        } else if (showAll && played.isNotEmpty()) {
+            listBox.addView(
+                hintRow("只看播放过的  ›") {
+                    showAll = false
+                    renderRows()
+                }
+            )
+        }
     }
+
+    private fun hintRow(text: String, action: () -> Unit): TextView =
+        TextView(this).apply {
+            this.text = text
+            textSize = 12f
+            setTextColor(COLOR_SUB)
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+            setOnClickListener { action() }
+        }
 
     private fun download(item: MediaItem) {
         if (!item.canDownloadDirectly) {
