@@ -90,13 +90,14 @@ object SnifferScript {
     } catch (err) {}
   }
 
-  // 媒体事件不冒泡，必须挂到元素上
+  // 媒体事件不冒泡，必须挂到元素上。
+  // 注意：只绑 play / playing —— 曾经绑过 loadedmetadata，
+  // 结果页面上所有预加载的 <video> 都被当成"播过"，一次冒出十几个条目。
   function bindVideo(v) {
     if (!v || v.__vsBound) return;
     v.__vsBound = 1;
     v.addEventListener('play', onPlay);
     v.addEventListener('playing', onPlay);
-    v.addEventListener('loadedmetadata', onPlay);
   }
 
   function scanDom() {

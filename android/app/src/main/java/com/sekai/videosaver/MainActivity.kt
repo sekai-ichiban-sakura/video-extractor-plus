@@ -508,6 +508,32 @@ class MainActivity : Activity() {
         } else {
             item
         }
+
+        // 同一路视频的不同清晰度/分片会以不同 URL 出现，按「同域名 + 时长接近」折叠，
+        // 只保留清晰度最高（再比体积）的那条。
+        if (fixed.played && fixed.durationMs > 0) {
+            val twin = items.values.firstOrNull {
+                it.played &&
+                    it.durationMs > 0 &&
+                    kotlin.math.abs(it.durationMs - fixed.durationMs) <= 1500 &&
+                    hostOf(it.url) == hostOf(fixed.url)
+            }
+            if (twin != null) {
+                items.remove(twin.url)
+                val better = if (fixed.height > twin.height ||
+                    (fixed.height == twin.height && fixed.size > twin.size)
+                ) {
+                    fixed
+                } else {
+                    twin
+                }
+                items[better.url] = better
+                refreshFab()
+                if (sheetOpen) renderRows()
+                return
+            }
+        }
+
         items[fixed.url] = fixed
         refreshFab()
         if (sheetOpen) renderRows()
@@ -983,8 +1009,13 @@ class MainActivity : Activity() {
         popup.show()
     }
 
-    private fun quickKind(url: String): String? {
-        val u = url.lowercase()
+    private fun hostOf(url: String): String = try {
+        android.net.Uri.parse(url).host ?: ""
+    } catch (e: Exception) {
+        ""
+    }
+
+    private fun quickKind(url: String): String? {        val u = url.lowercase()
         if (u.contains(".m3u8")) return "hls"
         if (u.contains(".mpd")) return "dash"
         if (u.contains(".mp4") || u.contains(".m4v")) return "mp4"
