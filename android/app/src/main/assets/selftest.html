@@ -32,7 +32,10 @@
         var hooked = window.__vsHooked ? '已注入' : '未注入';
         var bridge = window.VS ? '桥接正常' : '桥接缺失';
         document.getElementById('status').textContent =
-            '注入: ' + hooked + '   ' + bridge + '   play 事件: ' + playCount;
+            '注入: ' + hooked + '   ' + bridge +
+            '   play: ' + playCount +
+            '   脚本捕获: ' + (window.__vsPlayCaptured || 0) +
+            '   上报: ' + (window.__vsPosted || 0);
     }
 
     function manual() {

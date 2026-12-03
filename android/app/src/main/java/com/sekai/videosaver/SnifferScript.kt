@@ -18,7 +18,12 @@ object SnifferScript {
     const val JS = """
 (function () {
   function post(obj) {
-    try { if (window.VS) window.VS.onMedia(JSON.stringify(obj)); } catch (e) {}
+    try {
+      if (window.VS) {
+        window.__vsPosted = (window.__vsPosted || 0) + 1;
+        window.VS.onMedia(JSON.stringify(obj));
+      }
+    } catch (e) {}
   }
 
   function absolute(u) {
@@ -69,6 +74,7 @@ object SnifferScript {
     try {
       var v = e.target;
       if (!v || v.tagName !== 'VIDEO') return;
+      window.__vsPlayCaptured = (window.__vsPlayCaptured || 0) + 1;
       var src = v.currentSrc || v.src || v.getAttribute('src') || '';
       if (!src) return;
       if (src.indexOf('blob:') === 0) return;
