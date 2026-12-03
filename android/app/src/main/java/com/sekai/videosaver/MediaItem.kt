@@ -8,7 +8,10 @@ data class MediaItem(
     val contentType: String,
     val size: Long,
     val pageUrl: String,
-    val poster: String? = null
+    val poster: String? = null,
+    val durationMs: Long = 0L,
+    val width: Int = 0,
+    val height: Int = 0
 ) {
     val label: String
         get() = when (kind) {
@@ -37,6 +40,48 @@ data class MediaItem(
             size < 1024L -> "大小未知"
             size < 1024 * 1024 -> "${size / 1024} KB"
             else -> String.format("%.1f MB", size / 1048576.0)
+        }
+
+    /** 清晰度：按短边像素归档，宽度大于高度时取高的一边。 */
+    val qualityText: String
+        get() {
+            val edge = if (width > height) height else width
+            return when {
+                edge <= 0 -> ""
+                edge >= 2160 -> "4K"
+                edge >= 1440 -> "2K"
+                edge >= 1080 -> "1080P"
+                edge >= 720 -> "720P"
+                edge >= 480 -> "480P"
+                edge >= 360 -> "360P"
+                else -> edge.toString() + "P"
+            }
+        }
+
+    val durationText: String
+        get() {
+            if (durationMs <= 0) return ""
+            val total = durationMs / 1000
+            val h = total / 3600
+            val m = (total % 3600) / 60
+            val s = total % 60
+            return if (h > 0) {
+                String.format("%d:%02d:%02d", h, m, s)
+            } else {
+                String.format("%02d:%02d", m, s)
+            }
+        }
+
+    /** 列表第二行的展示文本：清晰度 · 时长 · 大小 */
+    val metaLine: String
+        get() {
+            val parts = ArrayList<String>(3)
+            val quality = qualityText
+            parts.add(if (quality.isNotEmpty()) quality else label)
+            val d = durationText
+            if (d.isNotEmpty()) parts.add(d)
+            parts.add(sizeText)
+            return parts.joinToString("  ·  ")
         }
 
     val canDownloadDirectly: Boolean

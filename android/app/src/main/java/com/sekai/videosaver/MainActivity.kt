@@ -55,6 +55,7 @@ class MainActivity : Activity() {
     private var pendingDownload: MediaItem? = null
     private var sheetOpen = false
     private var pagePoster: String? = null
+    private val probeQueue = java.util.concurrent.Executors.newSingleThreadExecutor()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -153,9 +154,7 @@ class MainActivity : Activity() {
                 cacheMode = WebSettings.LOAD_DEFAULT
                 mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
                 // 去掉 UA 里的 "; wv"，让站点按普通 Chrome 对待，减少"请下载 App"的拦截页
-                userAgentString =
-                    "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 " +
-                        "(KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
+                userAgentString = UA_CHROME
             }
             addJavascriptInterface(Bridge(), "VS")
             webViewClient = object : WebViewClient() {
@@ -342,25 +341,29 @@ class MainActivity : Activity() {
         items[fixed.url] = fixed
         refreshFab()
         if (sheetOpen) renderRows()
-        if (fixed.size <= 0 && items.size <= 20) probeSize(fixed)
+        if (items.size <= 12) probeMeta(fixed)
     }
 
-    /** 用 HEAD 请求补上文件大小——WebView 的请求回调里拿不到 content-length。 */
-    private fun probeSize(item: MediaItem) {
-        Thread {
+    /**
+     * 补全元信息：文件大小、时长、分辨率。
+     * 大小靠 Range 请求；时长和分辨率交给 MediaMetadataRetriever 读视频头。
+     * 串行执行，避免十几个条目同时抢带宽。
+     */
+    private fun probeMeta(item: MediaItem) {
+        probeQueue.execute {
+            var size = item.size
+            var duration = item.durationMs
+            var width = item.width
+            var height = item.height
+
             try {
                 val conn = java.net.URL(item.url).openConnection() as java.net.HttpURLConnection
-                // 用带 Range 的 GET 探大小：很多 CDN 不支持 HEAD，或者 HEAD 不返回长度
                 conn.requestMethod = "GET"
                 conn.setRequestProperty("Range", "bytes=0-1")
                 conn.connectTimeout = 8000
                 conn.readTimeout = 8000
                 conn.instanceFollowRedirects = true
-                conn.setRequestProperty(
-                    "User-Agent",
-                    "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 " +
-                        "(KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
-                )
+                conn.setRequestProperty("User-Agent", UA_CHROME)
                 if (item.pageUrl.startsWith("http")) {
                     conn.setRequestProperty("Referer", item.pageUrl)
                 }
@@ -374,18 +377,50 @@ class MainActivity : Activity() {
                     if (total != null && total > 0) len = total
                 }
                 conn.disconnect()
-                if (len > 1024) {
-                    runOnUiThread {
-                        val cur = items[item.url] ?: return@runOnUiThread
-                        if (cur.size <= 0) {
-                            items[item.url] = cur.copy(size = len)
-                            metaViews[item.url]?.text = cur.label + "  ·  " + cur.copy(size = len).sizeText
-                        }
-                    }
-                }
+                if (len > 1024) size = len
             } catch (e: Exception) {
             }
-        }.start()
+
+            if ((item.kind == "mp4" || item.kind == "audio") && item.url.startsWith("http")) {
+                var retriever: android.media.MediaMetadataRetriever? = null
+                try {
+                    val headers = HashMap<String, String>()
+                    headers["User-Agent"] = UA_CHROME
+                    if (item.pageUrl.startsWith("http")) headers["Referer"] = item.pageUrl
+                    CookieManager.getInstance().getCookie(item.url)?.let { headers["Cookie"] = it }
+
+                    retriever = android.media.MediaMetadataRetriever()
+                    retriever.setDataSource(item.url, headers)
+                    duration = retriever
+                        .extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)
+                        ?.toLongOrNull() ?: duration
+                    width = retriever
+                        .extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)
+                        ?.toIntOrNull() ?: width
+                    height = retriever
+                        .extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)
+                        ?.toIntOrNull() ?: height
+                } catch (e: Exception) {
+                } finally {
+                    try {
+                        retriever?.release()
+                    } catch (e: Exception) {
+                    }
+                }
+            }
+
+            runOnUiThread {
+                val cur = items[item.url] ?: return@runOnUiThread
+                val updated = cur.copy(
+                    size = if (size > cur.size) size else cur.size,
+                    durationMs = if (duration > 0) duration else cur.durationMs,
+                    width = if (width > 0) width else cur.width,
+                    height = if (height > 0) height else cur.height
+                )
+                items[item.url] = updated
+                metaViews[item.url]?.text = updated.metaLine
+            }
+        }
     }
 
     /** 页面加载完后取一次 og:image，给没有封面的条目兜底。 */
@@ -451,7 +486,9 @@ class MainActivity : Activity() {
         metaViews.clear()
         sheetTitle.text = "找到 " + items.size + " 个视频"
 
-        val sorted = items.values.sortedByDescending { it.size }
+        val sorted = items.values.sortedWith(
+            compareByDescending<MediaItem> { it.height }.thenByDescending { it.size }
+        )
 
         sorted.forEach { item ->
             val row = LinearLayout(this).apply {
@@ -491,7 +528,7 @@ class MainActivity : Activity() {
             })
 
             val meta = TextView(this).apply {
-                text = item.label + "  ·  " + item.sizeText
+                text = item.metaLine
                 textSize = 12f
                 setTextColor(COLOR_SUB)
                 setPadding(0, dp(3), 0, 0)
@@ -674,6 +711,10 @@ class MainActivity : Activity() {
 
     companion object {
         private const val REQ_STORAGE = 1001
+
+        private const val UA_CHROME =
+            "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 " +
+                "(KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
 
         private val COLOR_BG = 0xFFFFFFFF.toInt()
         private val COLOR_SURFACE = 0xFFF1F3F4.toInt()
