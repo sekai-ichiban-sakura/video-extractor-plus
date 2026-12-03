@@ -350,9 +350,11 @@ class MainActivity : Activity() {
         Thread {
             try {
                 val conn = java.net.URL(item.url).openConnection() as java.net.HttpURLConnection
-                conn.requestMethod = "HEAD"
-                conn.connectTimeout = 6000
-                conn.readTimeout = 6000
+                // 用带 Range 的 GET 探大小：很多 CDN 不支持 HEAD，或者 HEAD 不返回长度
+                conn.requestMethod = "GET"
+                conn.setRequestProperty("Range", "bytes=0-1")
+                conn.connectTimeout = 8000
+                conn.readTimeout = 8000
                 conn.instanceFollowRedirects = true
                 conn.setRequestProperty(
                     "User-Agent",
@@ -362,7 +364,15 @@ class MainActivity : Activity() {
                 if (item.pageUrl.startsWith("http")) {
                     conn.setRequestProperty("Referer", item.pageUrl)
                 }
-                val len = conn.contentLengthLong
+                CookieManager.getInstance().getCookie(item.url)?.let {
+                    conn.setRequestProperty("Cookie", it)
+                }
+                var len = conn.contentLengthLong
+                val contentRange = conn.getHeaderField("Content-Range")
+                if (contentRange != null && contentRange.contains("/")) {
+                    val total = contentRange.substringAfterLast("/").trim().toLongOrNull()
+                    if (total != null && total > 0) len = total
+                }
                 conn.disconnect()
                 if (len > 1024) {
                     runOnUiThread {
@@ -460,7 +470,9 @@ class MainActivity : Activity() {
                 thumb.scaleType = ImageView.ScaleType.CENTER
                 thumb.setImageResource(android.R.drawable.ic_media_play)
             } else {
-                thumb.scaleType = ImageView.ScaleType.CENTER_CROP
+                // 先摆占位，加载成功再换成封面；失败就一直留着占位
+                thumb.scaleType = ImageView.ScaleType.CENTER
+                thumb.setImageResource(android.R.drawable.ic_media_play)
                 ThumbLoader.load(item.poster, item.pageUrl, thumb)
             }
 

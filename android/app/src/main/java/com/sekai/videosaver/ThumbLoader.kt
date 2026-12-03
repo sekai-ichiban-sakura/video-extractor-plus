@@ -20,25 +20,24 @@ object ThumbLoader {
     private val main = Handler(Looper.getMainLooper())
 
     fun load(url: String?, referer: String?, target: ImageView) {
-        if (url.isNullOrBlank()) {
-            target.setImageDrawable(null)
-            target.tag = null
-            return
-        }
+        if (url.isNullOrBlank()) return
         val cached = cache.get(url)
         if (cached != null) {
             target.tag = null
+            target.scaleType = ImageView.ScaleType.CENTER_CROP
             target.setImageBitmap(cached)
             return
         }
-        target.setImageDrawable(null)
         target.tag = url
         pool.execute {
             val bmp = fetch(url, referer)
             if (bmp != null) {
                 cache.put(url, bmp)
                 main.post {
-                    if (target.tag == url) target.setImageBitmap(bmp)
+                    if (target.tag == url) {
+                        target.scaleType = ImageView.ScaleType.CENTER_CROP
+                        target.setImageBitmap(bmp)
+                    }
                 }
             }
         }
