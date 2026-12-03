@@ -1,4 +1,4 @@
-﻿const CACHE_NAME = 'video-extractor-v19';
+﻿const CACHE_NAME = 'video-extractor-v20';
 const PRECACHE = ['./', './index.html', './manifest.json'];
 
 // ===================== 大文件流式下载 =====================

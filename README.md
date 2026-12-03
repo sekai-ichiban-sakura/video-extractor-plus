@@ -14,6 +14,27 @@
 | Telegram | ✅ 可用（原功能） | Worker | 取决于源 | 私有频道需登录，走提示卡 |
 | Twitter/X | ✅ 可用（原功能） | 前端 + 后端 | 720P（默认） | 见 `maxBitrate()` |
 
+## 从系统分享进入
+
+manifest 里注册了 `share_target`（GET），所以在 **Android Chrome** 里把 PWA 安装到桌面后，
+可以在抖音 / B站 / Telegram 等 App 点「分享 → 视频提取器」，链接会直接进到输入框并**自动开始解析**，
+不需要复制粘贴。
+
+两个配套处理：
+
+1. **从分享文案里抽链接**：平台分享出来通常是一整段话
+   （`5.10 复制打开抖音，看看【…】https://v.douyin.com/xxx trR:/ …`），
+   前端用 `extractUrlFromText()` 取其中第一个链接，杂文丢掉。
+   粘贴进输入框时也会自动清洗。
+2. **接住 query 后立刻清掉**：解析完 `?text=…` 会用 `history.replaceState` 抹掉，
+   避免刷新页面时重复触发一次解析。
+
+限制：
+
+- **iOS Safari 不支持 `share_target`**（Web Share Target API 在 iOS 上没有实现），
+  在 iPhone 上只能手动复制链接。
+- 必须先安装 PWA 才会出现在系统分享面板里。
+
 ## 架构
 
 ```

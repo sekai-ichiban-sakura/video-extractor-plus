@@ -747,7 +747,7 @@
   <div class="app-container">
     <header class="header">
       <div class="logo">🎬</div>
-      <h1>视频提取器 <span style="font-size:11px;color:#64748b;font-weight:400;">v19</span></h1>
+      <h1>视频提取器 <span style="font-size:11px;color:#64748b;font-weight:400;">v20</span></h1>
       <p class="subtitle">支持 B站 · 抖音 · Telegram · Twitter / X 视频下载</p>
       <div class="platform-badges">
         <span class="platform-badge badge-bili">📺 B站</span>
@@ -1133,6 +1133,15 @@
           .filter(([, cfg]) => cfg.directFetch)
           .map(([key]) => key)
       );
+
+      // 平台分享出来的一般是一整段文案（"5.10 复制打开抖音… https://v.douyin.com/xxx"），
+      // 这里把其中第一个链接抠出来，杂文丢掉。抽不到就返回空串，由调用方决定怎么处理。
+      function extractUrlFromText(text) {
+        if (!text) return '';
+        const m = String(text).match(/https?:\/\/[^\s<>"'，。；、）)】\]}]+/i);
+        if (!m) return '';
+        return m[0].replace(/[.,;:!?'"，。；：！？]+$/, '');
+      }
 
       function detectPlatform(url) {
         if (!url) return null;
@@ -2025,7 +2034,10 @@ video::-webkit-media-controls{display:flex!important}
       }
 
       async function extractVideo() {
-        const url = urlInput.value.trim();
+        const raw = urlInput.value.trim();
+        // 输入框里可能是一整段分享文案，只取其中的链接再往下走
+        const url = extractUrlFromText(raw) || raw;
+        if (url !== raw) urlInput.value = url;
         if (!url) {
           showToast('请先粘贴视频链接');
           return;
@@ -2616,10 +2628,16 @@ video::-webkit-media-controls{display:flex!important}
 
       urlInput.addEventListener('paste', () => {
         setTimeout(() => {
+          const raw = urlInput.value.trim();
+          // 粘贴整段分享文案时只保留链接，免得带着一堆杂文去请求
+          const picked = extractUrlFromText(raw);
+          if (picked && picked !== raw) {
+            urlInput.value = picked;
+            showToast('已从分享文案中提取链接');
+          }
           const url = urlInput.value.trim();
           clearBtn.classList.toggle('visible', url.length > 0);
-          const platform = detectPlatform(url);
-          updateInputUI(platform);
+          updateInputUI(detectPlatform(url));
         }, 100);
       });
 
@@ -2712,6 +2730,41 @@ video::-webkit-media-controls{display:flex!important}
         }).catch(() => {});
       }
 
+      // 从系统分享菜单进来（manifest 的 share_target）：浏览器会把分享的
+      // title / text / url 拼在 query 上，这里接住并直接开始解析。
+      function handleSharedInput() {
+        let sp;
+        try { sp = new URLSearchParams(location.search); } catch { return; }
+        const raw = [sp.get('url'), sp.get('text'), sp.get('title')]
+          .filter(Boolean).join(' ').trim();
+        if (!raw) return;
+
+        // 清掉 query，避免刷新页面或从历史返回时又触发一次
+        try { history.replaceState(null, '', location.pathname); } catch {}
+
+        const picked = extractUrlFromText(raw);
+        if (!picked) {
+          setStatus('⚠️ 分享内容里没有找到链接', '');
+          return;
+        }
+
+        urlInput.value = picked;
+        clearBtn.classList.add('visible');
+        const platform = detectPlatform(picked);
+        updateInputUI(platform);
+
+        if (!platform) {
+          setStatus('⚠️ 分享的链接暂不支持', '');
+          return;
+        }
+
+        showToast('已接收分享，正在解析…');
+        // 分享这个动作本身的意图很明确，直接开始解析；
+        // 解析失败会在结果区给说明卡，不会静默卡住
+        setTimeout(extractVideo, 350);
+      }
+
+      handleSharedInput();
       renderHistory();
     })();
   </script>
