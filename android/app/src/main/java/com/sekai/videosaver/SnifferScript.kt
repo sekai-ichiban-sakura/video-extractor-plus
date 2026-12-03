@@ -65,7 +65,15 @@ object SnifferScript {
     post(o);
   }
 
-  // 只有真的开始播放，才算"用户想看这个视频"
+  // 媒体事件不冒泡，挂在 document 上收不到，必须逐元素绑定
+  function bindVideo(v) {
+    if (!v || v.__vsBound) return;
+    v.__vsBound = 1;
+    v.addEventListener('play', onPlay);
+    v.addEventListener('playing', onPlay);
+    v.addEventListener('loadedmetadata', onPlay);
+  }
+
   function onPlay(e) {
     try {
       var v = e.target;
@@ -146,9 +154,14 @@ object SnifferScript {
         var src = el.currentSrc || el.src || el.getAttribute('src') || '';
         if (src) report(src, 'video/mp4', 0);
       }
+      var videos = document.querySelectorAll('video');
+      for (var j = 0; j < videos.length; j++) {
+        bindVideo(videos[j]);
+      }
     } catch (e) {}
   }
 
+  scanDom();
   document.addEventListener('DOMContentLoaded', scanDom);
   window.addEventListener('load', scanDom);
   setInterval(scanDom, 2500);
