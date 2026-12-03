@@ -160,7 +160,23 @@ class MainActivity : Activity() {
         root.addView(panel)
         setContentView(root)
 
-        loadInput()
+        val incoming = intent?.dataString
+        if (incoming != null && incoming.startsWith("http")) {
+            urlBar.setText(incoming)
+            webView.loadUrl(incoming)
+        } else {
+            loadInput()
+        }
+    }
+
+    override fun onNewIntent(intent: android.content.Intent?) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        val incoming = intent?.dataString
+        if (incoming != null && incoming.startsWith("http")) {
+            urlBar.setText(incoming)
+            webView.loadUrl(incoming)
+        }
     }
 
     private inner class Bridge {
