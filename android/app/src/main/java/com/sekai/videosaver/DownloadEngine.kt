@@ -38,6 +38,7 @@ object DownloadEngine {
             "(KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
 
     private val pool = Executors.newFixedThreadPool(2)
+    private val segmentPool = Executors.newFixedThreadPool(4)
     private val main = Handler(Looper.getMainLooper())
     private val tasks = CopyOnWriteArrayList<DownloadTask>()
     private var listener: (() -> Unit)? = null
@@ -202,7 +203,7 @@ object DownloadEngine {
 
             conn.inputStream.use { input ->
                 target.stream.use { output ->
-                    val buf = ByteArray(64 * 1024)
+                    val buf = ByteArray(128 * 1024)
                     var lastNotify = 0L
                     while (true) {
                         if (cancel.get()) throw CanceledException()
@@ -279,7 +280,12 @@ object DownloadEngine {
 
             val totalSteps = playlist.segments.size + if (playlist.mapUri != null) 1 else 0
             var steps = 0
-            val keyCache = HashMap<String, ByteArray>()
+
+            // 密钥先一次性取齐，避免多个下载线程同时去拉
+            val keys = HashMap<String, ByteArray>()
+            playlist.segments.mapNotNull { it.keyUri }.distinct().forEach { keyUri ->
+                keys[keyUri] = fetchBytes(keyUri, task, cancel, 0, -1)
+            }
 
             target.stream.use { out ->
                 if (playlist.mapUri != null) {
@@ -291,35 +297,50 @@ object DownloadEngine {
                     notifyChanged()
                 }
 
-                for (segment in playlist.segments) {
+                // 分片之间互不依赖，按批并发下载再按序写入。
+                // 串行是最主要的瓶颈：每片都要重新握手，带宽根本吃不满。
+                val segments = playlist.segments
+                val batchSize = 4
+                var index = 0
+                while (index < segments.size) {
                     if (cancel.get()) throw CanceledException()
-                    val keyUri = segment.keyUri
-                    if (keyUri != null) {
-                        // 加密分片必须先整段读出来才能解密，限制单段体积防止 OOM
-                        val data = fetchBytes(segment.url, task, cancel, segment.rangeLength, segment.rangeOffset)
-                        if (data.size > 64 * 1024 * 1024) throw IOException("单个分片过大，暂不支持")
-                        val key = keyCache.getOrPut(keyUri) {
-                            fetchBytes(keyUri, task, cancel, 0, -1)
-                        }
-                        val plain = decrypt(data, key, segment.iv ?: ivFromSequence(segment.sequence))
-                        out.write(plain)
-                        task.downloadedBytes += plain.size
-                    } else {
-                        var lastNotify = 0L
-                        streamTo(segment.url, task, cancel, segment.rangeLength, segment.rangeOffset, out) { n ->
-                            task.downloadedBytes += n
-                            val now = System.currentTimeMillis()
-                            if (now - lastNotify > 500) {
-                                lastNotify = now
-                                notifyChanged()
+                    val end = minOf(index + batchSize, segments.size)
+
+                    val futures = ArrayList<java.util.concurrent.Future<ByteArray>>(end - index)
+                    for (k in index until end) {
+                        val segment = segments[k]
+                        futures.add(segmentPool.submit(java.util.concurrent.Callable {
+                            if (cancel.get()) throw CanceledException()
+                            var bytes = fetchBytes(
+                                segment.url, task, cancel,
+                                segment.rangeLength, segment.rangeOffset
+                            )
+                            val keyUri = segment.keyUri
+                            if (keyUri != null) {
+                                val key = keys[keyUri]
+                                if (key != null) {
+                                    bytes = decrypt(bytes, key, segment.iv ?: ivFromSequence(segment.sequence))
+                                }
                             }
-                        }
+                            bytes
+                        }))
                     }
-                    steps++
+
+                    for (future in futures) {
+                        val bytes = try {
+                            future.get()
+                        } catch (e: java.util.concurrent.ExecutionException) {
+                            throw (e.cause as? Exception) ?: e
+                        }
+                        out.write(bytes)
+                        task.downloadedBytes += bytes.size
+                        steps++
+                    }
                     if (steps > 0) {
                         task.totalBytes = (task.downloadedBytes.toDouble() / steps * totalSteps).toLong()
                     }
                     notifyChanged()
+                    index = end
                 }
             }
 
@@ -363,6 +384,7 @@ object DownloadEngine {
             instanceFollowRedirects = true
             setRequestProperty("User-Agent", UA)
             setRequestProperty("Accept", "*/*")
+            setRequestProperty("Accept-Encoding", "identity")
             setRequestProperty("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8")
             if (task.referer.startsWith("http")) {
                 setRequestProperty("Referer", task.referer)
@@ -400,7 +422,7 @@ object DownloadEngine {
             if (code !in 200..299) throw httpError(code)
             val buffer = java.io.ByteArrayOutputStream()
             conn.inputStream.use { input ->
-                val chunk = ByteArray(64 * 1024)
+                val chunk = ByteArray(128 * 1024)
                 while (true) {
                     if (cancel.get()) throw CanceledException()
                     val read = input.read(chunk)
@@ -438,7 +460,7 @@ object DownloadEngine {
             var remain = if (rangeLength > 0 && code == 200) rangeLength else -1L
 
             conn.inputStream.use { input ->
-                val buffer = ByteArray(64 * 1024)
+                val buffer = ByteArray(128 * 1024)
                 while (true) {
                     if (cancel.get()) throw CanceledException()
                     val read = input.read(buffer)
