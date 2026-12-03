@@ -58,6 +58,10 @@ class MainActivity : Activity() {
     private lateinit var dlSheet: LinearLayout
     private lateinit var dlTitle: TextView
     private lateinit var dlList: LinearLayout
+    private lateinit var histSheet: LinearLayout
+    private lateinit var histTitle: TextView
+    private lateinit var histList: LinearLayout
+    private lateinit var histScroll: ScrollView
     private lateinit var dlScroll: ScrollView
     private lateinit var mediaScroll: ScrollView
 
@@ -66,6 +70,8 @@ class MainActivity : Activity() {
     private var pendingDownload: MediaItem? = null
     private var sheetOpen = false
     private var dlOpen = false
+    private var histOpen = false
+    private var pageTitle: String = ""
     private var showAll = false
     private var pagePoster: String? = null
     private var currentUrl: String = ""
@@ -200,6 +206,7 @@ class MainActivity : Activity() {
                 ) {
                     super.onPageStarted(view, url, favicon)
                     currentUrl = url ?: currentUrl
+                    pageTitle = ""
                     items.clear()
                     pagePoster = null
                     showAll = false
@@ -213,6 +220,9 @@ class MainActivity : Activity() {
                 override fun onPageFinished(view: WebView?, url: String?) {
                     super.onPageFinished(view, url)
                     currentUrl = url ?: currentUrl
+                    if (url != null && url.startsWith("http")) {
+                        HistoryStore.add(this@MainActivity, url, pageTitle)
+                    }
                     this@MainActivity.progress.visibility = View.GONE
                     urlEdit.setText(url ?: "")
                     lockIcon.visibility =
@@ -259,6 +269,10 @@ class MainActivity : Activity() {
                 }
             }
             webChromeClient = object : WebChromeClient() {
+                override fun onReceivedTitle(view: WebView?, title: String?) {
+                    pageTitle = title ?: ""
+                }
+
                 override fun onProgressChanged(view: WebView?, newProgress: Int) {
                     if (newProgress < 100) {
                         this@MainActivity.progress.visibility = View.VISIBLE
@@ -464,6 +478,70 @@ class MainActivity : Activity() {
         dlSheet.addView(dlHeader)
         dlSheet.addView(dlScroll)
         root.addView(dlSheet)
+
+        // ---- 历史记录面板 ----
+        histSheet = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = roundTop(COLOR_BG, 16)
+            elevation = dp(16).toFloat()
+            visibility = View.GONE
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM
+            )
+        }
+
+        val histHandle = View(this).apply {
+            background = round(COLOR_SURFACE, 2)
+            layoutParams = LinearLayout.LayoutParams(dp(36), dp(4)).apply {
+                gravity = Gravity.CENTER_HORIZONTAL
+                topMargin = dp(8)
+            }
+        }
+
+        val histHeader = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(16), dp(6), dp(8), dp(4))
+        }
+
+        histTitle = TextView(this).apply {
+            textSize = 15f
+            setTextColor(COLOR_TEXT)
+            typeface = Typeface.DEFAULT_BOLD
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+
+        val histClose = TextView(this).apply {
+            text = "×"
+            textSize = 24f
+            gravity = Gravity.CENTER
+            setTextColor(COLOR_SUB)
+            layoutParams = LinearLayout.LayoutParams(dp(40), dp(40))
+            setOnClickListener { hideHistory() }
+        }
+
+        histHeader.addView(histTitle)
+        histHeader.addView(histClose)
+
+        histList = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(8), 0, dp(8), dp(12))
+        }
+
+        histScroll = ScrollView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                dp(360)
+            )
+            addView(histList)
+        }
+
+        histSheet.addView(histHandle)
+        histSheet.addView(histHeader)
+        histSheet.addView(histScroll)
+        root.addView(histSheet)
 
         setContentView(root)
 
@@ -796,6 +874,10 @@ class MainActivity : Activity() {
             dlOpen = false
             dlSheet.visibility = View.GONE
         }
+        if (histOpen) {
+            histOpen = false
+            histSheet.visibility = View.GONE
+        }
         renderRows()
         sheetOpen = true
         fab.visibility = View.GONE
@@ -964,6 +1046,8 @@ class MainActivity : Activity() {
 
     private fun showDownloads() {
         sheetOpen = false
+        histOpen = false
+        histSheet.visibility = View.GONE
         dlOpen = true
         sheet.visibility = View.GONE
         fab.visibility = View.GONE
@@ -1126,8 +1210,110 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun showHistory() {
+        sheetOpen = false
+        dlOpen = false
+        histOpen = true
+        sheet.visibility = View.GONE
+        dlSheet.visibility = View.GONE
+        fab.visibility = View.GONE
+        strip.visibility = View.GONE
+        renderHistory()
+        histSheet.visibility = View.VISIBLE
+        histSheet.translationY = dp(460).toFloat()
+        histSheet.animate().translationY(0f).setDuration(180).start()
+    }
+
+    private fun hideHistory() {
+        if (!histOpen) return
+        histOpen = false
+        histSheet.animate().translationY(histSheet.height.toFloat()).setDuration(160)
+            .withEndAction {
+                histSheet.visibility = View.GONE
+                renderDownloads()
+            }
+            .start()
+    }
+
+    private fun renderHistory() {
+        histList.removeAllViews()
+        val entries = HistoryStore.all(this)
+        histTitle.text = if (entries.isEmpty()) "历史记录" else "历史记录 " + entries.size
+        histScroll.layoutParams = (histScroll.layoutParams as LinearLayout.LayoutParams).apply {
+            height = minOf(dp(380), dp(56) + entries.size * dp(64))
+        }
+
+        if (entries.isEmpty()) {
+            histList.addView(TextView(this).apply {
+                text = "还没有浏览记录"
+                textSize = 13f
+                setTextColor(COLOR_SUB)
+                setPadding(dp(16), dp(20), dp(16), dp(24))
+            })
+            return
+        }
+
+        entries.forEach { entry ->
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(14), dp(9), dp(14), dp(9))
+                setOnClickListener {
+                    hideHistory()
+                    urlEdit.setText(entry.url)
+                    webView.loadUrl(entry.url)
+                }
+            }
+
+            row.addView(TextView(this).apply {
+                text = entry.title
+                textSize = 14f
+                setTextColor(COLOR_TEXT)
+                maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.END
+            })
+
+            row.addView(TextView(this).apply {
+                text = entry.url + "  ·  " + timeText(entry.at)
+                textSize = 11f
+                setTextColor(COLOR_SUB)
+                maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.MIDDLE
+                setPadding(0, dp(3), 0, 0)
+            })
+
+            histList.addView(row)
+        }
+
+        histList.addView(TextView(this).apply {
+            text = "清空历史记录"
+            textSize = 13f
+            setTextColor(0xFFD93025.toInt())
+            gravity = Gravity.CENTER
+            setPadding(0, dp(14), 0, dp(8))
+            setOnClickListener {
+                HistoryStore.clear(this@MainActivity)
+                renderHistory()
+            }
+        })
+    }
+
+    private fun timeText(at: Long): String {
+        val diff = System.currentTimeMillis() - at
+        if (diff < 60_000L) return "刚刚"
+        if (diff < 3_600_000L) return (diff / 60_000L).toString() + " 分钟前"
+        val today = java.util.Calendar.getInstance().get(java.util.Calendar.DAY_OF_YEAR)
+        val cal = java.util.Calendar.getInstance().apply { timeInMillis = at }
+        val sameDay = cal.get(java.util.Calendar.DAY_OF_YEAR) == today
+        val fmt = java.text.SimpleDateFormat(
+            if (sameDay) "'今天' HH:mm" else "MM-dd HH:mm",
+            java.util.Locale.getDefault()
+        )
+        return fmt.format(java.util.Date(at))
+    }
+
     private fun showMenu(anchor: View) {
         val popup = PopupMenu(this, anchor)
+        popup.menu.add("历史记录 (" + HistoryStore.all(this).size + ")")
         popup.menu.add("下载任务 (" + DownloadEngine.snapshot().size + ")")
         popup.menu.add("刷新")
         popup.menu.add("复制当前链接")
@@ -1136,6 +1322,7 @@ class MainActivity : Activity() {
         popup.setOnMenuItemClickListener { menuItem ->
             val title = menuItem.title.toString()
             when {
+                title.startsWith("历史记录") -> showHistory()
                 title.startsWith("下载任务") -> showDownloads()
                 title == "刷新" -> webView.reload()
                 title == "内置测试页" -> webView.loadUrl("file:///android_asset/selftest.html")
@@ -1218,6 +1405,10 @@ class MainActivity : Activity() {
     }
 
     override fun onBackPressed() {
+        if (histOpen) {
+            hideHistory()
+            return
+        }
         if (dlOpen) {
             hideDownloads()
             return
