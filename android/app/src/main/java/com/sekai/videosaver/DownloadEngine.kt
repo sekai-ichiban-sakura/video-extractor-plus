@@ -41,6 +41,76 @@ object DownloadEngine {
     private val main = Handler(Looper.getMainLooper())
     private val tasks = CopyOnWriteArrayList<DownloadTask>()
     private var listener: (() -> Unit)? = null
+    private var loaded = false
+    private var appContext: Context? = null
+
+    private const val PREFS = "downloads_v1"
+
+    /** 首次进入时恢复历史任务；上次没跑完的标记为中断 */
+    fun init(context: Context) {
+        appContext = context.applicationContext
+        if (loaded) return
+        loaded = true
+        val raw = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getString("tasks", null) ?: return
+        try {
+            val arr = org.json.JSONArray(raw)
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val task = DownloadTask(
+                    id = o.optLong("id"),
+                    url = o.optString("url"),
+                    fileName = o.optString("fileName"),
+                    referer = o.optString("referer"),
+                    cookie = null,
+                    mimeType = o.optString("mimeType", "video/mp4")
+                )
+                task.downloadedBytes = o.optLong("downloaded")
+                task.totalBytes = o.optLong("total", -1L)
+                val saved = o.optString("status", "DONE")
+                task.status = when (saved) {
+                    "DONE" -> DownloadTask.Status.DONE
+                    "CANCELED" -> DownloadTask.Status.CANCELED
+                    "FAILED" -> {
+                        task.message = o.optString("message", "失败")
+                        DownloadTask.Status.FAILED
+                    }
+                    else -> {
+                        // 上次退出时还在下 → 中断
+                        task.message = "下载被中断"
+                        DownloadTask.Status.FAILED
+                    }
+                }
+                tasks.add(task)
+            }
+        } catch (e: Exception) {
+        }
+    }
+
+    private fun persist() {
+        val ctx = appContext ?: return
+        try {
+            val arr = org.json.JSONArray()
+            tasks.take(50).forEach { t ->
+                arr.put(
+                    org.json.JSONObject().apply {
+                        put("id", t.id)
+                        put("url", t.url)
+                        put("fileName", t.fileName)
+                        put("referer", t.referer)
+                        put("mimeType", t.mimeType)
+                        put("downloaded", t.downloadedBytes)
+                        put("total", t.totalBytes)
+                        put("status", t.status.name)
+                        put("message", t.message ?: "")
+                    }
+                )
+            }
+            ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .edit().putString("tasks", arr.toString()).apply()
+        } catch (e: Exception) {
+        }
+    }
 
     fun setListener(l: (() -> Unit)?) {
         listener = l
@@ -53,6 +123,7 @@ object DownloadEngine {
 
     fun clearFinished() {
         tasks.removeAll { !it.isActive }
+        persist()
         notifyChanged()
     }
 
@@ -75,6 +146,7 @@ object DownloadEngine {
         task.cancelFlag = flag
         tasks.add(0, task)
         notifyChanged()
+        persist()
         pool.execute { run(app, task, flag) }
     }
 
@@ -93,6 +165,7 @@ object DownloadEngine {
         task.message = null
         tasks.add(0, task)
         notifyChanged()
+        persist()
         pool.execute { run(app, task, flag) }
     }
 
@@ -149,15 +222,18 @@ object DownloadEngine {
             }
             task.savedUri = pendingUri
             task.status = DownloadTask.Status.DONE
+            persist()
             notifyChanged()
         } catch (e: CanceledException) {
             discard(app, pendingUri, task)
             task.status = DownloadTask.Status.CANCELED
+            persist()
             notifyChanged()
         } catch (e: Exception) {
             discard(app, pendingUri, task)
             task.status = DownloadTask.Status.FAILED
             task.message = e.message ?: e.javaClass.simpleName
+            persist()
             notifyChanged()
         } finally {
             try {

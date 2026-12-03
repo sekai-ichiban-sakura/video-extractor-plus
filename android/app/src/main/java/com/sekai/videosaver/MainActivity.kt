@@ -453,6 +453,7 @@ class MainActivity : Activity() {
 
         setContentView(root)
 
+        DownloadEngine.init(this)
         DownloadEngine.setListener { renderDownloads() }
         renderDownloads()
 
