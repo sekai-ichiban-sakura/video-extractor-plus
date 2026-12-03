@@ -56,6 +56,7 @@ class MainActivity : Activity() {
     private var sheetOpen = false
     private var showAll = false
     private var pagePoster: String? = null
+    private var currentUrl: String = ""
     private val probeQueue = java.util.concurrent.Executors.newSingleThreadExecutor()
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -166,6 +167,7 @@ class MainActivity : Activity() {
                     favicon: android.graphics.Bitmap?
                 ) {
                     super.onPageStarted(view, url, favicon)
+                    currentUrl = url ?: currentUrl
                     items.clear()
                     pagePoster = null
                     showAll = false
@@ -178,6 +180,7 @@ class MainActivity : Activity() {
 
                 override fun onPageFinished(view: WebView?, url: String?) {
                     super.onPageFinished(view, url)
+                    currentUrl = url ?: currentUrl
                     this@MainActivity.progress.visibility = View.GONE
                     urlEdit.setText(url ?: "")
                     updateBackState()
@@ -328,8 +331,13 @@ class MainActivity : Activity() {
     private inner class Bridge {
         @JavascriptInterface
         fun onMedia(json: String) {
-            val item = MediaItem.fromJson(json, webView.url ?: "") ?: return
-            runOnUiThread { addItem(item) }
+            // 这里跑在 JavaBridge 线程，绝对不能碰任何 WebView 方法
+            // （webView.url 会抛 "WebView method was called on thread 'JavaBridge'"）
+            val page = currentUrl
+            runOnUiThread {
+                val item = MediaItem.fromJson(json, page) ?: return@runOnUiThread
+                addItem(item)
+            }
         }
     }
 
@@ -638,7 +646,7 @@ class MainActivity : Activity() {
                 setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
                 setMimeType(if (item.kind == "audio") "audio/mpeg" else "video/mp4")
                 setDestinationInExternalPublicDir(Environment.DIRECTORY_MOVIES, item.downloadName)
-                addRequestHeader("User-Agent", webView.settings.userAgentString)
+                addRequestHeader("User-Agent", UA_CHROME)
                 if (item.pageUrl.startsWith("http")) {
                     addRequestHeader("Referer", item.pageUrl)
                 }
