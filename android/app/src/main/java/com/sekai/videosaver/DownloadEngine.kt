@@ -191,19 +191,10 @@ object DownloadEngine {
             task.status = DownloadTask.Status.RUNNING
             notifyChanged()
 
-            conn = (URL(task.url).openConnection() as HttpURLConnection).apply {
-                connectTimeout = 15000
-                readTimeout = 20000
-                instanceFollowRedirects = true
-                setRequestProperty("User-Agent", UA)
-                if (task.referer.startsWith("http")) {
-                    setRequestProperty("Referer", task.referer)
-                }
-                task.cookie?.let { setRequestProperty("Cookie", it) }
-            }
+            conn = newConnection(task.url, task)
 
             val code = conn.responseCode
-            if (code !in 200..299) throw IOException("HTTP " + code)
+            if (code !in 200..299) throw httpError(code)
             task.totalBytes = conn.contentLengthLong
 
             val target = openTarget(app, task)
@@ -351,13 +342,33 @@ object DownloadEngine {
         }
     }
 
+    private fun originOf(url: String): String = try {
+        val u = java.net.URI(url)
+        if (u.port > 0) u.scheme + "://" + u.host + ":" + u.port else u.scheme + "://" + u.host
+    } catch (e: Exception) {
+        ""
+    }
+
+    private fun httpError(code: Int): IOException = when (code) {
+        403 -> IOException("HTTP 403 · 链接已过期或需要登录")
+        404 -> IOException("HTTP 404 · 资源不存在")
+        410 -> IOException("HTTP 410 · 链接已失效")
+        else -> IOException("HTTP " + code)
+    }
+
     private fun newConnection(url: String, task: DownloadTask): HttpURLConnection =
         (URL(url).openConnection() as HttpURLConnection).apply {
             connectTimeout = 15000
             readTimeout = 25000
             instanceFollowRedirects = true
             setRequestProperty("User-Agent", UA)
-            if (task.referer.startsWith("http")) setRequestProperty("Referer", task.referer)
+            setRequestProperty("Accept", "*/*")
+            setRequestProperty("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8")
+            if (task.referer.startsWith("http")) {
+                setRequestProperty("Referer", task.referer)
+                val origin = originOf(task.referer)
+                if (origin.isNotEmpty()) setRequestProperty("Origin", origin)
+            }
             task.cookie?.let { setRequestProperty("Cookie", it) }
         }
 
@@ -365,7 +376,7 @@ object DownloadEngine {
         val conn = newConnection(url, task)
         try {
             val code = conn.responseCode
-            if (code !in 200..299) throw IOException("HTTP " + code)
+            if (code !in 200..299) throw httpError(code)
             return conn.inputStream.bufferedReader().use { it.readText() }
         } finally {
             conn.disconnect()
@@ -386,7 +397,7 @@ object DownloadEngine {
                 conn.setRequestProperty("Range", "bytes=" + start + "-" + (start + rangeLength - 1))
             }
             val code = conn.responseCode
-            if (code !in 200..299) throw IOException("HTTP " + code)
+            if (code !in 200..299) throw httpError(code)
             val buffer = java.io.ByteArrayOutputStream()
             conn.inputStream.use { input ->
                 val chunk = ByteArray(64 * 1024)
@@ -420,7 +431,7 @@ object DownloadEngine {
                 conn.setRequestProperty("Range", "bytes=" + start + "-" + (start + rangeLength - 1))
             }
             val code = conn.responseCode
-            if (code !in 200..299) throw IOException("HTTP " + code)
+            if (code !in 200..299) throw httpError(code)
 
             // 服务器忽略 Range 返回整文件时，自己跳过前缀并截断
             var skip = if (code == 200 && rangeOffset > 0) rangeOffset else 0L

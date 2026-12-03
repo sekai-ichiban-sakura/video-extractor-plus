@@ -247,7 +247,7 @@ class MainActivity : Activity() {
                     request: WebResourceRequest?
                 ): WebResourceResponse? {
                     val url = request?.url?.toString()
-                    if (url != null) {
+                    if (url != null && !looksLikeSegment(url)) {
                         val kind = quickKind(url)
                         if (kind != null) {
                             runOnUiThread {
@@ -504,6 +504,7 @@ class MainActivity : Activity() {
     }
 
     private fun addItem(item: MediaItem) {
+        if (looksLikeSegment(item.url)) return
         val existing = items[item.url]
         if (existing != null) {
             if (item.played && !existing.played) {
@@ -570,8 +571,11 @@ class MainActivity : Activity() {
             conn.readTimeout = 10000
             conn.instanceFollowRedirects = true
             conn.setRequestProperty("User-Agent", UA_CHROME)
+            conn.setRequestProperty("Accept", "*/*")
             if (item.pageUrl.startsWith("http")) {
                 conn.setRequestProperty("Referer", item.pageUrl)
+                val origin = originOf(item.pageUrl)
+                if (origin.isNotEmpty()) conn.setRequestProperty("Origin", origin)
             }
             CookieManager.getInstance().getCookie(item.url)?.let {
                 conn.setRequestProperty("Cookie", it)
@@ -678,8 +682,12 @@ class MainActivity : Activity() {
                 conn.readTimeout = 8000
                 conn.instanceFollowRedirects = true
                 conn.setRequestProperty("User-Agent", UA_CHROME)
+                conn.setRequestProperty("Accept", "*/*")
+                conn.setRequestProperty("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8")
                 if (item.pageUrl.startsWith("http")) {
                     conn.setRequestProperty("Referer", item.pageUrl)
+                    val origin = originOf(item.pageUrl)
+                    if (origin.isNotEmpty()) conn.setRequestProperty("Origin", origin)
                 }
                 CookieManager.getInstance().getCookie(item.url)?.let {
                     conn.setRequestProperty("Cookie", it)
@@ -730,6 +738,14 @@ class MainActivity : Activity() {
                     width = if (width > 0) width else cur.width,
                     height = if (height > 0) height else cur.height
                 )
+                // 几百 KB 又读不出时长 → 基本是流分片，直接从列表里拿掉
+                if (updated.durationMs <= 0 && updated.size in 1..300_000) {
+                    items.remove(item.url)
+                    metaViews.remove(item.url)
+                    refreshFab()
+                    if (sheetOpen) renderRows()
+                    return@runOnUiThread
+                }
                 items[item.url] = updated
                 metaViews[item.url]?.text = updated.metaLine
             }
@@ -1143,6 +1159,31 @@ class MainActivity : Activity() {
         android.net.Uri.parse(url).host ?: ""
     } catch (e: Exception) {
         ""
+    }
+
+    private fun originOf(url: String): String = try {
+        val u = android.net.Uri.parse(url)
+        val scheme = u.scheme ?: "https"
+        val host = u.host ?: return ""
+        if (u.port > 0) scheme + "://" + host + ":" + u.port else scheme + "://" + host
+    } catch (e: Exception) {
+        ""
+    }
+
+    /**
+     * 判断是不是流媒体分片。
+     * HLS/DASH 的分片常被命名成 seg-1.mp4 / chunk_003.mp4 / 00012.mp4，
+     * 它们体积只有几百 KB、没有时长，当成视频列出来就是一堆垃圾。
+     */
+    private fun looksLikeSegment(url: String): Boolean {
+        val lower = url.lowercase()
+        if (lower.contains(".m4s")) return true
+        if (lower.contains("bytestart=") || lower.contains("byteend=") || lower.contains("range=")) return true
+        val name = lower.substringBefore('?').substringAfterLast('/')
+        if (name.isEmpty()) return false
+        if (Regex("^\\d{1,9}\\.(mp4|m4s|aac|ts)$").containsMatchIn(name)) return true
+        if (Regex("(seg|segment|chunk|frag|fragment|part|init|header|slice|piece)[-_.]?\\d*\\.").containsMatchIn(name)) return true
+        return false
     }
 
     private fun quickKind(url: String): String? {        val u = url.lowercase()
