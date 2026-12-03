@@ -1240,7 +1240,7 @@ class MainActivity : Activity() {
         val entries = HistoryStore.all(this)
         histTitle.text = if (entries.isEmpty()) "历史记录" else "历史记录 " + entries.size
         histScroll.layoutParams = (histScroll.layoutParams as LinearLayout.LayoutParams).apply {
-            height = minOf(dp(380), dp(56) + entries.size * dp(64))
+            height = minOf(dp(380), dp(20) + entries.size * dp(56))
         }
 
         if (entries.isEmpty()) {
