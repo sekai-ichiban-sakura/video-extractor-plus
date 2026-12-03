@@ -54,6 +54,7 @@ class MainActivity : Activity() {
     private val metaViews = HashMap<String, TextView>()
     private var pendingDownload: MediaItem? = null
     private var sheetOpen = false
+    private var pagePoster: String? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -165,6 +166,7 @@ class MainActivity : Activity() {
                 ) {
                     super.onPageStarted(view, url, favicon)
                     items.clear()
+                    pagePoster = null
                     refreshFab()
                     if (sheetOpen) renderRows()
                     this@MainActivity.progress.visibility = View.VISIBLE
@@ -332,10 +334,15 @@ class MainActivity : Activity() {
     private fun addItem(item: MediaItem) {
         if (items.containsKey(item.url)) return
         if (items.size >= 40) return
-        items[item.url] = item
+        val fixed = if (item.poster.isNullOrBlank() && pagePoster != null) {
+            item.copy(poster = pagePoster)
+        } else {
+            item
+        }
+        items[fixed.url] = fixed
         refreshFab()
         if (sheetOpen) renderRows()
-        if (item.size <= 0 && items.size <= 20) probeSize(item)
+        if (fixed.size <= 0 && items.size <= 20) probeSize(fixed)
     }
 
     /** 用 HEAD 请求补上文件大小——WebView 的请求回调里拿不到 content-length。 */
@@ -357,7 +364,7 @@ class MainActivity : Activity() {
                 }
                 val len = conn.contentLengthLong
                 conn.disconnect()
-                if (len > 0) {
+                if (len > 1024) {
                     runOnUiThread {
                         val cur = items[item.url] ?: return@runOnUiThread
                         if (cur.size <= 0) {
@@ -385,6 +392,7 @@ class MainActivity : Activity() {
             }
             u = u.replace("\\/", "/")
             if (!u.startsWith("http")) return@evaluateJavascript
+            pagePoster = u
             var changed = false
             items.keys.toList().forEach { key ->
                 val v = items[key] ?: return@forEach

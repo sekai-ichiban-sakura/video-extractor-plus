@@ -34,7 +34,7 @@ data class MediaItem(
 
     val sizeText: String
         get() = when {
-            size <= 0L -> "大小未知"
+            size < 1024L -> "大小未知"
             size < 1024 * 1024 -> "${size / 1024} KB"
             else -> String.format("%.1f MB", size / 1048576.0)
         }
