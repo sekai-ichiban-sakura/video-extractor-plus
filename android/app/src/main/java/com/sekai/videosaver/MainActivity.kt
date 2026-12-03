@@ -69,6 +69,8 @@ class MainActivity : Activity() {
     private var showAll = false
     private var pagePoster: String? = null
     private var currentUrl: String = ""
+    private val scrollMap = HashMap<String, Int>()
+    private var pendingScroll: Int? = null
     private val probeQueue = java.util.concurrent.Executors.newSingleThreadExecutor()
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -187,6 +189,9 @@ class MainActivity : Activity() {
                 allowFileAccess = true
             }
             addJavascriptInterface(Bridge(), "VS")
+            setOnScrollChangeListener { _, _, scrollY, _, _ ->
+                if (currentUrl.isNotEmpty()) scrollMap[currentUrl] = scrollY
+            }
             webViewClient = object : WebViewClient() {
                 override fun onPageStarted(
                     view: WebView?,
@@ -212,6 +217,15 @@ class MainActivity : Activity() {
                     urlEdit.setText(url ?: "")
                     lockIcon.visibility =
                         if (url != null && url.startsWith("https://")) View.VISIBLE else View.INVISIBLE
+
+                    // 返回上一页时把滚动位置还原，不然会跳回页面顶部
+                    val target = pendingScroll
+                    if (target != null && url != null && target > 0) {
+                        pendingScroll = null
+                        view?.postDelayed({
+                            view.scrollTo(0, target)
+                        }, 180)
+                    }
                     updateBackState()
                     view?.evaluateJavascript(SnifferScript.JS, null)
                     applyPagePoster(view)
@@ -817,6 +831,12 @@ class MainActivity : Activity() {
             requestPermissions(arrayOf(Manifest.permission.WRITE_EXTERNAL_STORAGE), REQ_STORAGE)
             return
         }
+        if (Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission("android.permission.POST_NOTIFICATIONS") != PackageManager.PERMISSION_GRANTED
+        ) {
+            // 不给通知权限也能后台下载，只是看不到进度通知，所以不阻断
+            requestPermissions(arrayOf("android.permission.POST_NOTIFICATIONS"), REQ_NOTIFY)
+        }
         enqueue(item)
     }
 
@@ -1066,6 +1086,7 @@ class MainActivity : Activity() {
             return
         }
         if (this::webView.isInitialized && webView.canGoBack()) {
+            pendingScroll = scrollMap[currentUrl]
             webView.goBack()
         } else {
             super.onBackPressed()
@@ -1104,6 +1125,7 @@ class MainActivity : Activity() {
 
     companion object {
         private const val REQ_STORAGE = 1001
+        private const val REQ_NOTIFY = 1002
 
         private const val UA_CHROME =
             "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 " +

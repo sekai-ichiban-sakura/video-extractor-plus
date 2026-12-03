@@ -147,6 +147,7 @@ object DownloadEngine {
         tasks.add(0, task)
         notifyChanged()
         persist()
+        DownloadService.start(app)
         pool.execute { run(app, task, flag) }
     }
 
@@ -166,6 +167,7 @@ object DownloadEngine {
         tasks.add(0, task)
         notifyChanged()
         persist()
+        DownloadService.start(app)
         pool.execute { run(app, task, flag) }
     }
 
