@@ -166,14 +166,14 @@ class MainActivity : Activity() {
                     items.clear()
                     refreshFab()
                     if (sheetOpen) renderRows()
-                    progress.visibility = View.VISIBLE
-                    progress.progress = 0
+                    this@MainActivity.progress.visibility = View.VISIBLE
+                    this@MainActivity.progress.progress = 0
                     view?.evaluateJavascript(SnifferScript.JS, null)
                 }
 
                 override fun onPageFinished(view: WebView?, url: String?) {
                     super.onPageFinished(view, url)
-                    progress.visibility = View.GONE
+                    this@MainActivity.progress.visibility = View.GONE
                     urlEdit.setText(url ?: "")
                     updateBackState()
                     view?.evaluateJavascript(SnifferScript.JS, null)
@@ -209,10 +209,10 @@ class MainActivity : Activity() {
             webChromeClient = object : WebChromeClient() {
                 override fun onProgressChanged(view: WebView?, newProgress: Int) {
                     if (newProgress < 100) {
-                        progress.visibility = View.VISIBLE
-                        progress.progress = newProgress
+                        this@MainActivity.progress.visibility = View.VISIBLE
+                        this@MainActivity.progress.progress = newProgress
                     } else {
-                        progress.visibility = View.GONE
+                        this@MainActivity.progress.visibility = View.GONE
                     }
                 }
             }
