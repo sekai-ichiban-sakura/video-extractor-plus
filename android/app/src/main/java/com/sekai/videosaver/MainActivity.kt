@@ -51,6 +51,7 @@ class MainActivity : Activity() {
     private lateinit var listBox: LinearLayout
 
     private val items = LinkedHashMap<String, MediaItem>()
+    private val metaViews = HashMap<String, TextView>()
     private var pendingDownload: MediaItem? = null
     private var sheetOpen = false
 
@@ -177,6 +178,7 @@ class MainActivity : Activity() {
                     urlEdit.setText(url ?: "")
                     updateBackState()
                     view?.evaluateJavascript(SnifferScript.JS, null)
+                    applyPagePoster(view)
                 }
 
                 override fun shouldOverrideUrlLoading(
@@ -333,6 +335,66 @@ class MainActivity : Activity() {
         items[item.url] = item
         refreshFab()
         if (sheetOpen) renderRows()
+        if (item.size <= 0 && items.size <= 20) probeSize(item)
+    }
+
+    /** 用 HEAD 请求补上文件大小——WebView 的请求回调里拿不到 content-length。 */
+    private fun probeSize(item: MediaItem) {
+        Thread {
+            try {
+                val conn = java.net.URL(item.url).openConnection() as java.net.HttpURLConnection
+                conn.requestMethod = "HEAD"
+                conn.connectTimeout = 6000
+                conn.readTimeout = 6000
+                conn.instanceFollowRedirects = true
+                conn.setRequestProperty(
+                    "User-Agent",
+                    "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 " +
+                        "(KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
+                )
+                if (item.pageUrl.startsWith("http")) {
+                    conn.setRequestProperty("Referer", item.pageUrl)
+                }
+                val len = conn.contentLengthLong
+                conn.disconnect()
+                if (len > 0) {
+                    runOnUiThread {
+                        val cur = items[item.url] ?: return@runOnUiThread
+                        if (cur.size <= 0) {
+                            items[item.url] = cur.copy(size = len)
+                            metaViews[item.url]?.text = cur.label + "  ·  " + cur.copy(size = len).sizeText
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+            }
+        }.start()
+    }
+
+    /** 页面加载完后取一次 og:image，给没有封面的条目兜底。 */
+    private fun applyPagePoster(view: WebView?) {
+        val js = "(function(){var s=document.querySelector('meta[property=\"og:image\"]')" +
+            "||document.querySelector('meta[name=\"twitter:image\"]')" +
+            "||document.querySelector('meta[itemprop=\"image\"]')" +
+            "||document.querySelector('link[rel=\"image_src\"]');" +
+            "if(!s)return '';return s.content||s.href||'';})()"
+        view?.evaluateJavascript(js) { raw ->
+            var u = raw?.trim() ?: ""
+            if (u.length >= 2 && u.startsWith("\"") && u.endsWith("\"")) {
+                u = u.substring(1, u.length - 1)
+            }
+            u = u.replace("\\/", "/")
+            if (!u.startsWith("http")) return@evaluateJavascript
+            var changed = false
+            items.keys.toList().forEach { key ->
+                val v = items[key] ?: return@forEach
+                if (v.poster.isNullOrBlank()) {
+                    items[key] = v.copy(poster = u)
+                    changed = true
+                }
+            }
+            if (changed && sheetOpen) renderRows()
+        }
     }
 
     private fun refreshFab() {
@@ -368,6 +430,7 @@ class MainActivity : Activity() {
 
     private fun renderRows() {
         listBox.removeAllViews()
+        metaViews.clear()
         sheetTitle.text = "找到 " + items.size + " 个视频"
 
         val sorted = items.values.sortedByDescending { it.size }
@@ -381,12 +444,17 @@ class MainActivity : Activity() {
 
             val thumb = ImageView(this).apply {
                 layoutParams = LinearLayout.LayoutParams(dp(96), dp(54))
-                scaleType = ImageView.ScaleType.CENTER_CROP
                 background = round(COLOR_SURFACE, 6)
                 clipToOutline = true
             }
 
-            ThumbLoader.load(item.poster, item.pageUrl, thumb)
+            if (item.poster.isNullOrBlank()) {
+                thumb.scaleType = ImageView.ScaleType.CENTER
+                thumb.setImageResource(android.R.drawable.ic_media_play)
+            } else {
+                thumb.scaleType = ImageView.ScaleType.CENTER_CROP
+                ThumbLoader.load(item.poster, item.pageUrl, thumb)
+            }
 
             val info = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
@@ -402,12 +470,14 @@ class MainActivity : Activity() {
                 ellipsize = android.text.TextUtils.TruncateAt.MIDDLE
             })
 
-            info.addView(TextView(this).apply {
+            val meta = TextView(this).apply {
                 text = item.label + "  ·  " + item.sizeText
                 textSize = 12f
                 setTextColor(COLOR_SUB)
                 setPadding(0, dp(3), 0, 0)
-            })
+            }
+            metaViews[item.url] = meta
+            info.addView(meta)
 
             val action = TextView(this).apply {
                 text = if (item.canDownloadDirectly) "下载" else "待支持"
