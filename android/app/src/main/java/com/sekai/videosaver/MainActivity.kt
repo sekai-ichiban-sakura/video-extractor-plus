@@ -30,6 +30,7 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.PopupMenu
@@ -43,7 +44,8 @@ class MainActivity : Activity() {
 
     private lateinit var webView: WebView
     private lateinit var urlEdit: EditText
-    private lateinit var backBtn: TextView
+    private lateinit var backBtn: ImageButton
+    private lateinit var lockIcon: ImageView
     private lateinit var progress: ProgressBar
     private lateinit var fab: TextView
     private lateinit var sheet: LinearLayout
@@ -79,17 +81,18 @@ class MainActivity : Activity() {
         val header = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(4), dp(6), dp(4), dp(6))
+            setPadding(dp(4), 0, dp(4), 0)
             setBackgroundColor(COLOR_BG)
-            elevation = dp(2).toFloat()
+            layoutParams = LinearLayout.LayoutParams(MATCH, dp(56))
         }
 
-        backBtn = TextView(this).apply {
-            text = "‹"
-            textSize = 30f
-            gravity = Gravity.CENTER
-            setTextColor(COLOR_TEXT)
-            layoutParams = LinearLayout.LayoutParams(dp(40), dp(40))
+        backBtn = ImageButton(this).apply {
+            setImageResource(R.drawable.ic_arrow_back)
+            imageTintList = ColorStateList.valueOf(COLOR_ICON)
+            background = getDrawable(R.drawable.ripple_circle)
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            setPadding(dp(12), dp(12), dp(12), dp(12))
+            layoutParams = LinearLayout.LayoutParams(dp(48), dp(48))
             setOnClickListener { goBack() }
         }
 
@@ -97,10 +100,17 @@ class MainActivity : Activity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             background = round(COLOR_SURFACE, 20)
-            setPadding(dp(14), 0, dp(6), 0)
+            setPadding(dp(14), 0, dp(8), 0)
             layoutParams = LinearLayout.LayoutParams(0, dp(40), 1f).apply {
-                marginStart = dp(4)
-                marginEnd = dp(8)
+                marginEnd = dp(4)
+            }
+        }
+
+        lockIcon = ImageView(this).apply {
+            setImageResource(R.drawable.ic_lock)
+            imageTintList = ColorStateList.valueOf(COLOR_SUB)
+            layoutParams = LinearLayout.LayoutParams(dp(13), dp(13)).apply {
+                marginEnd = dp(9)
             }
         }
 
@@ -125,19 +135,26 @@ class MainActivity : Activity() {
             }
         }
 
-        val menuBtn = TextView(this).apply {
-            text = "⋮"
-            textSize = 22f
-            gravity = Gravity.CENTER
-            setTextColor(COLOR_TEXT)
-            layoutParams = LinearLayout.LayoutParams(dp(40), dp(40))
+        val menuBtn = ImageButton(this).apply {
+            setImageResource(R.drawable.ic_more_vert)
+            imageTintList = ColorStateList.valueOf(COLOR_ICON)
+            background = getDrawable(R.drawable.ripple_circle)
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            setPadding(dp(12), dp(12), dp(12), dp(12))
+            layoutParams = LinearLayout.LayoutParams(dp(48), dp(48))
             setOnClickListener { showMenu(this) }
         }
 
+        omnibox.addView(lockIcon)
         omnibox.addView(urlEdit)
         header.addView(backBtn)
         header.addView(omnibox)
         header.addView(menuBtn)
+
+        val divider = View(this).apply {
+            setBackgroundColor(COLOR_DIVIDER)
+            layoutParams = LinearLayout.LayoutParams(MATCH, dp(1))
+        }
 
         progress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
             max = 100
@@ -183,6 +200,8 @@ class MainActivity : Activity() {
                     currentUrl = url ?: currentUrl
                     this@MainActivity.progress.visibility = View.GONE
                     urlEdit.setText(url ?: "")
+                    lockIcon.visibility =
+                        if (url != null && url.startsWith("https://")) View.VISIBLE else View.INVISIBLE
                     updateBackState()
                     view?.evaluateJavascript(SnifferScript.JS, null)
                     applyPagePoster(view)
@@ -228,6 +247,7 @@ class MainActivity : Activity() {
         }
 
         content.addView(header)
+        content.addView(divider)
         content.addView(progress)
         content.addView(webView)
         root.addView(content)
@@ -792,6 +812,8 @@ class MainActivity : Activity() {
         private val COLOR_SURFACE = 0xFFF1F3F4.toInt()
         private val COLOR_TEXT = 0xFF202124.toInt()
         private val COLOR_SUB = 0xFF5F6368.toInt()
+        private val COLOR_ICON = 0xFF5F6368.toInt()
+        private val COLOR_DIVIDER = 0xFFE8EAED.toInt()
         private val COLOR_ACCENT = 0xFF1A73E8.toInt()
     }
 }
