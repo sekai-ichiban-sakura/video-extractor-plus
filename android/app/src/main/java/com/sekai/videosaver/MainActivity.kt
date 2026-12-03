@@ -51,11 +51,19 @@ class MainActivity : Activity() {
     private lateinit var sheet: LinearLayout
     private lateinit var sheetTitle: TextView
     private lateinit var listBox: LinearLayout
+    private lateinit var strip: LinearLayout
+    private lateinit var stripText: TextView
+    private lateinit var stripPct: TextView
+    private lateinit var stripBar: ProgressBar
+    private lateinit var dlSheet: LinearLayout
+    private lateinit var dlTitle: TextView
+    private lateinit var dlList: LinearLayout
 
     private val items = LinkedHashMap<String, MediaItem>()
     private val metaViews = HashMap<String, TextView>()
     private var pendingDownload: MediaItem? = null
     private var sheetOpen = false
+    private var dlOpen = false
     private var showAll = false
     private var pagePoster: String? = null
     private var currentUrl: String = ""
@@ -327,7 +335,124 @@ class MainActivity : Activity() {
         sheet.addView(listScroll)
         root.addView(sheet)
 
+        // ---- 底部下载条（Chrome 式的下载中提示） ----
+        strip = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = roundTop(COLOR_BG, 12)
+            elevation = dp(8).toFloat()
+            visibility = View.GONE
+            setOnClickListener { showDownloads() }
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM
+            )
+        }
+
+        val stripRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(16), dp(10), dp(16), dp(6))
+        }
+
+        stripText = TextView(this).apply {
+            textSize = 13f
+            setTextColor(COLOR_TEXT)
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.MIDDLE
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+
+        stripPct = TextView(this).apply {
+            textSize = 13f
+            setTextColor(COLOR_ACCENT)
+            setPadding(dp(12), 0, 0, 0)
+        }
+
+        stripRow.addView(stripText)
+        stripRow.addView(stripPct)
+
+        stripBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 100
+            progressTintList = ColorStateList.valueOf(COLOR_ACCENT)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                dp(2)
+            )
+        }
+
+        strip.addView(stripRow)
+        strip.addView(stripBar)
+        root.addView(strip)
+
+        // ---- 下载任务面板 ----
+        dlSheet = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = roundTop(COLOR_BG, 16)
+            elevation = dp(16).toFloat()
+            visibility = View.GONE
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM
+            )
+        }
+
+        val dlHandle = View(this).apply {
+            background = round(COLOR_SURFACE, 2)
+            layoutParams = LinearLayout.LayoutParams(dp(36), dp(4)).apply {
+                gravity = Gravity.CENTER_HORIZONTAL
+                topMargin = dp(8)
+            }
+        }
+
+        val dlHeader = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(16), dp(6), dp(8), dp(4))
+        }
+
+        dlTitle = TextView(this).apply {
+            textSize = 15f
+            setTextColor(COLOR_TEXT)
+            typeface = Typeface.DEFAULT_BOLD
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+
+        val dlClose = TextView(this).apply {
+            text = "×"
+            textSize = 24f
+            gravity = Gravity.CENTER
+            setTextColor(COLOR_SUB)
+            layoutParams = LinearLayout.LayoutParams(dp(40), dp(40))
+            setOnClickListener { hideDownloads() }
+        }
+
+        dlHeader.addView(dlTitle)
+        dlHeader.addView(dlClose)
+
+        dlList = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(8), 0, dp(8), dp(12))
+        }
+
+        val dlScroll = ScrollView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                dp(320)
+            )
+            addView(dlList)
+        }
+
+        dlSheet.addView(dlHandle)
+        dlSheet.addView(dlHeader)
+        dlSheet.addView(dlScroll)
+        root.addView(dlSheet)
+
         setContentView(root)
+
+        DownloadEngine.setListener { renderDownloads() }
+        renderDownloads()
 
         val incoming = intent?.dataString
         if (incoming != null && incoming.startsWith("http")) {
@@ -508,6 +633,10 @@ class MainActivity : Activity() {
 
     private fun showSheet() {
         if (items.isEmpty()) return
+        if (dlOpen) {
+            dlOpen = false
+            dlSheet.visibility = View.GONE
+        }
         renderRows()
         sheetOpen = true
         fab.visibility = View.GONE
@@ -523,6 +652,7 @@ class MainActivity : Activity() {
             .withEndAction {
                 sheet.visibility = View.GONE
                 if (items.isNotEmpty()) fab.visibility = View.VISIBLE
+                renderDownloads()
             }
             .start()
     }
@@ -658,27 +788,149 @@ class MainActivity : Activity() {
     }
 
     private fun enqueue(item: MediaItem) {
-        try {
-            val dm = getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
-            val request = DownloadManager.Request(Uri.parse(item.url)).apply {
-                setTitle(item.downloadName)
-                setDescription("来自 " + (Uri.parse(item.pageUrl).host ?: "网页"))
-                setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-                setMimeType(if (item.kind == "audio") "audio/mpeg" else "video/mp4")
-                setDestinationInExternalPublicDir(Environment.DIRECTORY_MOVIES, item.downloadName)
-                addRequestHeader("User-Agent", UA_CHROME)
-                if (item.pageUrl.startsWith("http")) {
-                    addRequestHeader("Referer", item.pageUrl)
+        DownloadEngine.enqueue(this, item)
+        hideSheet()
+        renderDownloads()
+    }
+
+    private fun showDownloads() {
+        sheetOpen = false
+        dlOpen = true
+        sheet.visibility = View.GONE
+        fab.visibility = View.GONE
+        renderDownloads()
+        dlSheet.visibility = View.VISIBLE
+        dlSheet.translationY = dp(420).toFloat()
+        dlSheet.animate().translationY(0f).setDuration(180).start()
+    }
+
+    private fun hideDownloads() {
+        if (!dlOpen) return
+        dlOpen = false
+        dlSheet.animate().translationY(dlSheet.height.toFloat()).setDuration(160)
+            .withEndAction {
+                dlSheet.visibility = View.GONE
+                renderDownloads()
+            }
+            .start()
+    }
+
+    /** 刷新底部下载条与下载列表面板 */
+    private fun renderDownloads() {
+        val tasks = DownloadEngine.snapshot()
+        val active = tasks.filter { it.isActive }
+
+        if (active.isEmpty() || dlOpen) {
+            strip.visibility = View.GONE
+        } else {
+            val running = active.firstOrNull { it.status == DownloadTask.Status.RUNNING } ?: active.first()
+            strip.visibility = View.VISIBLE
+            stripText.text = running.fileName
+            stripPct.text = if (running.totalBytes > 0) running.progress.toString() + "%" else "…"
+            stripBar.progress = running.progress
+        }
+
+        if (items.isNotEmpty() && !dlOpen) {
+            fab.visibility = if (sheetOpen) View.GONE else View.VISIBLE
+        } else {
+            fab.visibility = View.GONE
+        }
+
+        val params = fab.layoutParams as FrameLayout.LayoutParams
+        params.bottomMargin = if (strip.visibility == View.VISIBLE) dp(76) else dp(24)
+        fab.layoutParams = params
+
+        if (!dlOpen) return
+
+        dlList.removeAllViews()
+        dlTitle.text = if (tasks.isEmpty()) "下载任务" else "下载任务 " + tasks.size
+        if (tasks.isEmpty()) {
+            dlList.addView(TextView(this).apply {
+                text = "还没有下载任务"
+                textSize = 13f
+                setTextColor(COLOR_SUB)
+                setPadding(dp(16), dp(20), dp(16), dp(24))
+            })
+            return
+        }
+
+        tasks.forEach { task ->
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(12), dp(10), dp(12), dp(10))
+            }
+
+            val top = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+
+            val info = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            }
+
+            info.addView(TextView(this).apply {
+                text = task.fileName
+                textSize = 14f
+                setTextColor(COLOR_TEXT)
+                maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.MIDDLE
+            })
+
+            info.addView(TextView(this).apply {
+                text = task.detailText
+                textSize = 12f
+                setTextColor(
+                    when (task.status) {
+                        DownloadTask.Status.FAILED -> 0xFFD93025.toInt()
+                        DownloadTask.Status.DONE -> 0xFF188038.toInt()
+                        else -> COLOR_SUB
+                    }
+                )
+                setPadding(0, dp(3), 0, 0)
+            })
+
+            val action = TextView(this).apply {
+                text = when (task.status) {
+                    DownloadTask.Status.RUNNING, DownloadTask.Status.QUEUED -> "取消"
+                    DownloadTask.Status.FAILED, DownloadTask.Status.CANCELED -> "重试"
+                    else -> ""
                 }
-                CookieManager.getInstance().getCookie(item.url)?.let {
-                    addRequestHeader("Cookie", it)
+                textSize = 13f
+                gravity = Gravity.CENTER
+                setTextColor(COLOR_ACCENT)
+                setPadding(dp(12), dp(8), dp(12), dp(8))
+                setOnClickListener {
+                    when (task.status) {
+                        DownloadTask.Status.RUNNING, DownloadTask.Status.QUEUED ->
+                            DownloadEngine.cancel(task)
+                        DownloadTask.Status.FAILED, DownloadTask.Status.CANCELED ->
+                            DownloadEngine.retry(this@MainActivity, task)
+                        else -> Unit
+                    }
+                    renderDownloads()
                 }
             }
-            dm.enqueue(request)
-            Toast.makeText(this, "开始下载：" + item.downloadName, Toast.LENGTH_SHORT).show()
-            hideSheet()
-        } catch (e: Exception) {
-            Toast.makeText(this, "下载失败：" + e.message, Toast.LENGTH_LONG).show()
+
+            top.addView(info)
+            top.addView(action)
+            row.addView(top)
+
+            if (task.isActive) {
+                val bar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+                    max = 100
+                    progress = task.progress
+                    progressTintList = ColorStateList.valueOf(COLOR_ACCENT)
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        dp(3)
+                    ).apply { topMargin = dp(8) }
+                }
+                row.addView(bar)
+            }
+
+            dlList.addView(row)
         }
     }
 
@@ -704,20 +956,23 @@ class MainActivity : Activity() {
 
     private fun showMenu(anchor: View) {
         val popup = PopupMenu(this, anchor)
+        popup.menu.add("下载任务 (" + DownloadEngine.snapshot().size + ")")
         popup.menu.add("刷新")
         popup.menu.add("复制当前链接")
         popup.menu.add("清空媒体列表")
         popup.menu.add("内置测试页")
         popup.setOnMenuItemClickListener { menuItem ->
-            when (menuItem.title.toString()) {
-                "刷新" -> webView.reload()
-                "内置测试页" -> webView.loadUrl("file:///android_asset/selftest.html")
-                "复制当前链接" -> {
+            val title = menuItem.title.toString()
+            when {
+                title.startsWith("下载任务") -> showDownloads()
+                title == "刷新" -> webView.reload()
+                title == "内置测试页" -> webView.loadUrl("file:///android_asset/selftest.html")
+                title == "复制当前链接" -> {
                     val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                     cm.setPrimaryClip(ClipData.newPlainText("url", webView.url ?: ""))
                     Toast.makeText(this, "已复制", Toast.LENGTH_SHORT).show()
                 }
-                "清空媒体列表" -> {
+                title == "清空媒体列表" -> {
                     items.clear()
                     refreshFab()
                     Toast.makeText(this, "已清空", Toast.LENGTH_SHORT).show()
@@ -761,6 +1016,10 @@ class MainActivity : Activity() {
     }
 
     override fun onBackPressed() {
+        if (dlOpen) {
+            hideDownloads()
+            return
+        }
         if (sheetOpen) {
             hideSheet()
             return
@@ -773,6 +1032,7 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        DownloadEngine.setListener(null)
         if (this::webView.isInitialized) {
             webView.destroy()
         }

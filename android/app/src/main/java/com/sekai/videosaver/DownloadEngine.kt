@@ -1,0 +1,232 @@
+package com.sekai.videosaver
+
+import android.content.ContentValues
+import android.content.Context
+import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.os.Handler
+import android.os.Looper
+import android.provider.MediaStore
+import android.webkit.CookieManager
+import java.io.File
+import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
+
+/**
+ * 应用内下载引擎。
+ *
+ * 用它替换 DownloadManager 的原因：
+ *  1. 能拿到字节级进度（DownloadManager 只有系统通知栏，界面上看不到）
+ *  2. 能带完整请求头（UA / Referer / Cookie），DownloadManager 也支持但不易调
+ *  3. 走 App 自己的网络栈，和网页、探测共用同一套代理设置
+ *  4. 为后面 HLS 分片下载打底
+ *
+ * 落盘策略：
+ *  - Android 10 及以上：写入 MediaStore 的 Movies 目录，带 IS_PENDING 标记，
+ *    写完再置 0，这样相册立即可见，且不需要任何存储权限。
+ *  - Android 9 及以下：直接写公共 Movies 目录，需要 WRITE_EXTERNAL_STORAGE。
+ */
+object DownloadEngine {
+
+    private const val UA =
+        "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 " +
+            "(KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
+
+    private val pool = Executors.newFixedThreadPool(2)
+    private val main = Handler(Looper.getMainLooper())
+    private val tasks = CopyOnWriteArrayList<DownloadTask>()
+    private var listener: (() -> Unit)? = null
+
+    fun setListener(l: (() -> Unit)?) {
+        listener = l
+        notifyChanged()
+    }
+
+    fun snapshot(): List<DownloadTask> = tasks.toList()
+
+    fun activeCount(): Int = tasks.count { it.isActive }
+
+    fun clearFinished() {
+        tasks.removeAll { !it.isActive }
+        notifyChanged()
+    }
+
+    fun enqueue(context: Context, item: MediaItem) {
+        val app = context.applicationContext
+        val cookie = try {
+            CookieManager.getInstance().getCookie(item.url)
+        } catch (e: Exception) {
+            null
+        }
+        val task = DownloadTask(
+            id = System.currentTimeMillis(),
+            url = item.url,
+            fileName = item.downloadName,
+            referer = item.pageUrl,
+            cookie = cookie,
+            mimeType = if (item.kind == "audio") "audio/mpeg" else "video/mp4"
+        )
+        val flag = AtomicBoolean(false)
+        task.cancelFlag = flag
+        tasks.add(0, task)
+        notifyChanged()
+        pool.execute { run(app, task, flag) }
+    }
+
+    fun cancel(task: DownloadTask) {
+        task.cancelFlag?.set(true)
+    }
+
+    fun retry(context: Context, task: DownloadTask) {
+        tasks.remove(task)
+        val app = context.applicationContext
+        val flag = AtomicBoolean(false)
+        task.cancelFlag = flag
+        task.status = DownloadTask.Status.QUEUED
+        task.downloadedBytes = 0
+        task.totalBytes = -1
+        task.message = null
+        tasks.add(0, task)
+        notifyChanged()
+        pool.execute { run(app, task, flag) }
+    }
+
+    private fun notifyChanged() {
+        main.post { listener?.invoke() }
+    }
+
+    private fun run(app: Context, task: DownloadTask, cancel: AtomicBoolean) {
+        var conn: HttpURLConnection? = null
+        var pendingUri: Uri? = null
+        try {
+            task.status = DownloadTask.Status.RUNNING
+            notifyChanged()
+
+            conn = (URL(task.url).openConnection() as HttpURLConnection).apply {
+                connectTimeout = 15000
+                readTimeout = 20000
+                instanceFollowRedirects = true
+                setRequestProperty("User-Agent", UA)
+                if (task.referer.startsWith("http")) {
+                    setRequestProperty("Referer", task.referer)
+                }
+                task.cookie?.let { setRequestProperty("Cookie", it) }
+            }
+
+            val code = conn.responseCode
+            if (code !in 200..299) throw IOException("HTTP " + code)
+            task.totalBytes = conn.contentLengthLong
+
+            val target = openTarget(app, task)
+            pendingUri = target.uri
+
+            conn.inputStream.use { input ->
+                target.stream.use { output ->
+                    val buf = ByteArray(64 * 1024)
+                    var lastNotify = 0L
+                    while (true) {
+                        if (cancel.get()) throw CanceledException()
+                        val read = input.read(buf)
+                        if (read < 0) break
+                        output.write(buf, 0, read)
+                        task.downloadedBytes += read
+                        val now = System.currentTimeMillis()
+                        if (now - lastNotify > 250) {
+                            lastNotify = now
+                            notifyChanged()
+                        }
+                    }
+                }
+            }
+
+            if (Build.VERSION.SDK_INT >= 29 && pendingUri != null) {
+                publish(app, pendingUri)
+            }
+            task.savedUri = pendingUri
+            task.status = DownloadTask.Status.DONE
+            notifyChanged()
+        } catch (e: CanceledException) {
+            discard(app, pendingUri, task)
+            task.status = DownloadTask.Status.CANCELED
+            notifyChanged()
+        } catch (e: Exception) {
+            discard(app, pendingUri, task)
+            task.status = DownloadTask.Status.FAILED
+            task.message = e.message ?: e.javaClass.simpleName
+            notifyChanged()
+        } finally {
+            try {
+                conn?.disconnect()
+            } catch (e: Exception) {
+            }
+        }
+    }
+
+    private class Target(val stream: java.io.OutputStream, val uri: Uri?)
+
+    private fun openTarget(app: Context, task: DownloadTask): Target {
+        if (Build.VERSION.SDK_INT >= 29) {
+            val collection = if (task.mimeType.startsWith("audio")) {
+                MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+            } else {
+                MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+            }
+            val values = ContentValues().apply {
+                put(MediaStore.MediaColumns.DISPLAY_NAME, task.fileName)
+                put(MediaStore.MediaColumns.MIME_TYPE, task.mimeType)
+                put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_MOVIES)
+                put(MediaStore.MediaColumns.IS_PENDING, 1)
+            }
+            val uri = app.contentResolver.insert(collection, values)
+                ?: throw IOException("无法创建媒体条目")
+            val stream = app.contentResolver.openOutputStream(uri)
+                ?: throw IOException("无法写入媒体文件")
+            return Target(stream, uri)
+        }
+
+        @Suppress("DEPRECATION")
+        val dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES)
+        if (!dir.exists()) dir.mkdirs()
+        var file = File(dir, task.fileName)
+        if (file.exists()) {
+            val base = task.fileName.substringBeforeLast('.')
+            val ext = task.fileName.substringAfterLast('.', "")
+            var index = 1
+            while (file.exists()) {
+                val name = if (ext.isEmpty()) base + " (" + index + ")" else base + " (" + index + ")." + ext
+                file = File(dir, name)
+                index++
+            }
+        }
+        return Target(file.outputStream(), Uri.fromFile(file))
+    }
+
+    private fun publish(app: Context, uri: Uri) {
+        try {
+            val values = ContentValues().apply {
+                put(MediaStore.MediaColumns.IS_PENDING, 0)
+            }
+            app.contentResolver.update(uri, values, null, null)
+        } catch (e: Exception) {
+        }
+    }
+
+    private fun discard(app: Context, uri: Uri?, task: DownloadTask) {
+        if (uri == null) return
+        try {
+            if (Build.VERSION.SDK_INT >= 29) {
+                app.contentResolver.delete(uri, null, null)
+            } else {
+                uri.path?.let { File(it).delete() }
+            }
+        } catch (e: Exception) {
+        }
+    }
+
+    private class CanceledException : IOException("canceled")
+}
