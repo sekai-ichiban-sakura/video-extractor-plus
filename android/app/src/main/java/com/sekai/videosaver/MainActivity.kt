@@ -591,7 +591,11 @@ class MainActivity : Activity() {
         }
 
         if (playlist.isMaster && playlist.variants.isNotEmpty()) {
-            val variants = playlist.variants.sortedByDescending { it.height * 10000L + it.bandwidth / 1000 }
+            // 同一分辨率可能有多个码率/音轨组合，只留码率最高的那条
+            val variants = playlist.variants
+                .groupBy { it.width to it.height }
+                .mapNotNull { entry -> entry.value.maxByOrNull { it.bandwidth } }
+                .sortedByDescending { it.height * 10000L + it.bandwidth / 1000 }
             runOnUiThread {
                 items.remove(item.url)
                 variants.forEach { variant ->

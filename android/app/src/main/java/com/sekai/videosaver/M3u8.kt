@@ -58,6 +58,7 @@ object M3u8 {
         var sequence = 0L
         var rangeLength = 0L
         var rangeOffset = -1L
+        var nextRangeOffset = 0L
         var lastDuration = 0.0
 
         for (line in lines) {
@@ -98,7 +99,12 @@ object M3u8 {
                 line.startsWith("#EXT-X-BYTERANGE:") -> {
                     val v = line.substringAfter(':')
                     rangeLength = v.substringBefore('@').toLongOrNull() ?: 0L
-                    rangeOffset = if (v.contains('@')) v.substringAfter('@').toLongOrNull() ?: -1L else -1L
+                    // 不写 @offset 时，按规范从上一段的结尾继续
+                    rangeOffset = if (v.contains('@')) {
+                        v.substringAfter('@').toLongOrNull() ?: 0L
+                    } else {
+                        nextRangeOffset
+                    }
                 }
 
                 line.startsWith("#") -> Unit
@@ -121,6 +127,9 @@ object M3u8 {
                         )
                         durationMs += (lastDuration * 1000).toLong()
                         sequence++
+                        if (rangeLength > 0) {
+                            nextRangeOffset = (if (rangeOffset >= 0) rangeOffset else 0L) + rangeLength
+                        }
                         rangeLength = 0
                         rangeOffset = -1
                     }

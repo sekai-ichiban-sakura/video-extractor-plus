@@ -293,27 +293,38 @@ object DownloadEngine {
             target.stream.use { out ->
                 if (playlist.mapUri != null) {
                     if (cancel.get()) throw CanceledException()
-                    val initBytes = fetchBytes(playlist.mapUri, task, cancel, 0, -1)
-                    out.write(initBytes)
-                    task.downloadedBytes += initBytes.size
+                    streamTo(playlist.mapUri, task, cancel, 0, -1, out) {
+                        task.downloadedBytes += it
+                    }
                     steps++
                     notifyChanged()
                 }
 
                 for (segment in playlist.segments) {
                     if (cancel.get()) throw CanceledException()
-                    var bytes = fetchBytes(segment.url, task, cancel, segment.rangeLength, segment.rangeOffset)
                     val keyUri = segment.keyUri
                     if (keyUri != null) {
+                        // 加密分片必须先整段读出来才能解密，限制单段体积防止 OOM
+                        val data = fetchBytes(segment.url, task, cancel, segment.rangeLength, segment.rangeOffset)
+                        if (data.size > 64 * 1024 * 1024) throw IOException("单个分片过大，暂不支持")
                         val key = keyCache.getOrPut(keyUri) {
                             fetchBytes(keyUri, task, cancel, 0, -1)
                         }
-                        bytes = decrypt(bytes, key, segment.iv ?: ivFromSequence(segment.sequence))
+                        val plain = decrypt(data, key, segment.iv ?: ivFromSequence(segment.sequence))
+                        out.write(plain)
+                        task.downloadedBytes += plain.size
+                    } else {
+                        var lastNotify = 0L
+                        streamTo(segment.url, task, cancel, segment.rangeLength, segment.rangeOffset, out) { n ->
+                            task.downloadedBytes += n
+                            val now = System.currentTimeMillis()
+                            if (now - lastNotify > 500) {
+                                lastNotify = now
+                                notifyChanged()
+                            }
+                        }
                     }
-                    out.write(bytes)
-                    task.downloadedBytes += bytes.size
                     steps++
-                    // 分片大小差异大，用已下体积按比例估总量，进度条才平滑
                     if (steps > 0) {
                         task.totalBytes = (task.downloadedBytes.toDouble() / steps * totalSteps).toLong()
                     }
@@ -387,6 +398,58 @@ object DownloadEngine {
                 }
             }
             return buffer.toByteArray()
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    /** 直接把字节写进输出流，不经过内存缓冲——单文件分片的流有几百 MB，缓冲会 OOM */
+    private fun streamTo(
+        url: String,
+        task: DownloadTask,
+        cancel: AtomicBoolean,
+        rangeLength: Long,
+        rangeOffset: Long,
+        out: java.io.OutputStream,
+        onChunk: (Int) -> Unit
+    ) {
+        val conn = newConnection(url, task)
+        try {
+            if (rangeLength > 0) {
+                val start = if (rangeOffset >= 0) rangeOffset else 0L
+                conn.setRequestProperty("Range", "bytes=" + start + "-" + (start + rangeLength - 1))
+            }
+            val code = conn.responseCode
+            if (code !in 200..299) throw IOException("HTTP " + code)
+
+            // 服务器忽略 Range 返回整文件时，自己跳过前缀并截断
+            var skip = if (code == 200 && rangeOffset > 0) rangeOffset else 0L
+            var remain = if (rangeLength > 0 && code == 200) rangeLength else -1L
+
+            conn.inputStream.use { input ->
+                val buffer = ByteArray(64 * 1024)
+                while (true) {
+                    if (cancel.get()) throw CanceledException()
+                    val read = input.read(buffer)
+                    if (read < 0) break
+                    var offset = 0
+                    var length = read
+                    if (skip > 0) {
+                        val cut = minOf(skip, length.toLong()).toInt()
+                        skip -= cut
+                        offset += cut
+                        length -= cut
+                        if (length == 0) continue
+                    }
+                    if (remain >= 0) {
+                        if (remain == 0L) break
+                        if (length > remain) length = remain.toInt()
+                        remain -= length
+                    }
+                    out.write(buffer, offset, length)
+                    onChunk(length)
+                }
+            }
         } finally {
             conn.disconnect()
         }
