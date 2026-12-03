@@ -20,14 +20,26 @@ android {
         }
     }
 
+    // 固定签名：CI 每次运行都会重新生成随机 debug 证书，
+    // 导致新包无法覆盖旧包（INSTALL_FAILED_UPDATE_INCOMPATIBLE）。
+    // 这里提交一份固定的调试证书，保证每次构建签名一致，可以直接覆盖升级。
+    signingConfigs {
+        create("stable") {
+            storeFile = file("debug.keystore")
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
+        }
+    }
+
     buildTypes {
         debug {
             isMinifyEnabled = false
+            signingConfig = signingConfigs.getByName("stable")
         }
         release {
             isMinifyEnabled = false
-            // 先用 debug 签名出可安装包，正式签名以后再说
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.getByName("stable")
         }
     }
 

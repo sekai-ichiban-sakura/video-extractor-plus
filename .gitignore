@@ -15,3 +15,5 @@ android/local.properties
 *.aab
 *.keystore
 *.jks
+# 固定的调试签名，需要提交，否则 CI 每次生成新证书导致无法覆盖安装
+!android/app/debug.keystore

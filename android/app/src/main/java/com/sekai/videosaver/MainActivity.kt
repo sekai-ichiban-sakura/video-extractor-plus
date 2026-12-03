@@ -106,6 +106,19 @@ class MainActivity : Activity() {
                     view?.evaluateJavascript(SnifferScript.JS, null)
                 }
 
+                override fun shouldOverrideUrlLoading(
+                    view: WebView?,
+                    request: WebResourceRequest?
+                ): Boolean {
+                    val u = request?.url?.toString() ?: return false
+                    if (!u.startsWith("http://") && !u.startsWith("https://")) {
+                        // 站点想跳自己的 App（bilibili://、snssdk1128:// 等），拦掉，
+                        // 否则当前页面会被抢走，停在半截。
+                        return true
+                    }
+                    return false
+                }
+
                 override fun shouldInterceptRequest(
                     view: WebView?,
                     request: WebResourceRequest?
