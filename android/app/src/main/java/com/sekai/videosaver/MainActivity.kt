@@ -58,6 +58,8 @@ class MainActivity : Activity() {
     private lateinit var dlSheet: LinearLayout
     private lateinit var dlTitle: TextView
     private lateinit var dlList: LinearLayout
+    private lateinit var dlScroll: ScrollView
+    private lateinit var mediaScroll: ScrollView
 
     private val items = LinkedHashMap<String, MediaItem>()
     private val metaViews = HashMap<String, TextView>()
@@ -325,14 +327,14 @@ class MainActivity : Activity() {
             setPadding(dp(8), 0, dp(8), dp(12))
         }
 
-        val listScroll = ScrollView(this).apply {
+        mediaScroll = ScrollView(this).apply {
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(300))
             addView(listBox)
         }
 
         sheet.addView(handle)
         sheet.addView(sheetHeader)
-        sheet.addView(listScroll)
+        sheet.addView(mediaScroll)
         root.addView(sheet)
 
         // ---- 底部下载条（Chrome 式的下载中提示） ----
@@ -436,7 +438,7 @@ class MainActivity : Activity() {
             setPadding(dp(8), 0, dp(8), dp(12))
         }
 
-        val dlScroll = ScrollView(this).apply {
+        dlScroll = ScrollView(this).apply {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 dp(320)
@@ -701,6 +703,10 @@ class MainActivity : Activity() {
                 .thenByDescending { it.size }
         )
 
+        mediaScroll.layoutParams = (mediaScroll.layoutParams as LinearLayout.LayoutParams).apply {
+            height = minOf(dp(300), dp(56) + visible.size * dp(70))
+        }
+
         visible.forEach { item ->
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
@@ -870,6 +876,9 @@ class MainActivity : Activity() {
 
         dlList.removeAllViews()
         dlTitle.text = if (tasks.isEmpty()) "下载任务" else "下载任务 " + tasks.size
+        dlScroll.layoutParams = (dlScroll.layoutParams as LinearLayout.LayoutParams).apply {
+            height = minOf(dp(320), dp(56) + tasks.size * dp(76))
+        }
         if (tasks.isEmpty()) {
             dlList.addView(TextView(this).apply {
                 text = "还没有下载任务"
