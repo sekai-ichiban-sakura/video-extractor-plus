@@ -5,10 +5,11 @@ import android.net.Uri
 data class DownloadTask(
     val id: Long,
     val url: String,
-    val fileName: String,
+    var fileName: String,
     val referer: String,
     val cookie: String?,
-    val mimeType: String
+    var mimeType: String,
+    val kind: String = "mp4"
 ) {
     enum class Status { QUEUED, RUNNING, DONE, FAILED, CANCELED }
 

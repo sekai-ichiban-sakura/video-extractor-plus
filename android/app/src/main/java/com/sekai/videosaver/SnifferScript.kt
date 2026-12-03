@@ -59,6 +59,9 @@ object SnifferScript {
     var seen = window.__vsSeen || (window.__vsSeen = {});
     if (seen[abs] && !(extra && extra.played)) return;
     seen[abs] = 1;
+    if (k === 'hls' || k === 'dash') {
+      window.__vsLastStream = { url: abs, kind: k, at: Date.now() };
+    }
     var o = { url: abs, kind: k, ct: ct || '', size: size || 0, poster: posterUrl() };
     if (extra) {
       if (extra.played) o.played = 1;
@@ -77,9 +80,25 @@ object SnifferScript {
       window.__vsPlayCaptured = (window.__vsPlayCaptured || 0) + 1;
       var src = v.currentSrc || v.src || v.getAttribute('src') || '';
       if (!src) return;
-      if (src.indexOf('blob:') === 0) return;
       var dur = 0;
       if (v.duration && isFinite(v.duration)) dur = Math.round(v.duration * 1000);
+
+      // MSE 播放时 src 是 blob:，没有可下载地址。
+      // 这时把最近抓到的 m3u8/mpd 当作"正在播的这个"，否则页面上永远出不来条目。
+      if (src.indexOf('blob:') === 0) {
+        var s = window.__vsLastStream;
+        if (s && (Date.now() - s.at) < 120000) {
+          report(s.url, s.kind === 'hls' ? 'application/vnd.apple.mpegurl' : '', 0, {
+            played: 1,
+            duration: dur,
+            width: v.videoWidth || 0,
+            height: v.videoHeight || 0,
+            poster: v.poster ? absolute(v.poster) : ''
+          });
+        }
+        return;
+      }
+
       report(src, 'video/mp4', 0, {
         played: 1,
         duration: dur,

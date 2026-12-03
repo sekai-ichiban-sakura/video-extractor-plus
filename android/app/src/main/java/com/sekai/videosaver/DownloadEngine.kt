@@ -140,7 +140,8 @@ object DownloadEngine {
             fileName = item.downloadName,
             referer = item.pageUrl,
             cookie = cookie,
-            mimeType = if (item.kind == "audio") "audio/mpeg" else "video/mp4"
+            mimeType = if (item.kind == "audio") "audio/mpeg" else "video/mp4",
+            kind = item.kind
         )
         val flag = AtomicBoolean(false)
         task.cancelFlag = flag
@@ -176,6 +177,14 @@ object DownloadEngine {
     }
 
     private fun run(app: Context, task: DownloadTask, cancel: AtomicBoolean) {
+        if (task.kind == "hls" || task.url.contains(".m3u8")) {
+            runHls(app, task, cancel)
+        } else {
+            runDirect(app, task, cancel)
+        }
+    }
+
+    private fun runDirect(app: Context, task: DownloadTask, cancel: AtomicBoolean) {
         var conn: HttpURLConnection? = null
         var pendingUri: Uri? = null
         try {
@@ -243,6 +252,166 @@ object DownloadEngine {
             } catch (e: Exception) {
             }
         }
+    }
+
+    private fun runHls(app: Context, task: DownloadTask, cancel: AtomicBoolean) {
+        var pendingUri: Uri? = null
+        try {
+            task.status = DownloadTask.Status.RUNNING
+            notifyChanged()
+
+            var playlistUrl = task.url
+            var text = fetchText(playlistUrl, task)
+            var playlist = M3u8.parse(text, playlistUrl)
+
+            // 多清晰度的 master：先挑最高的一档
+            if (playlist.isMaster) {
+                val best = playlist.variants.maxByOrNull {
+                    it.height.toLong() * 100000L + it.bandwidth
+                } ?: throw IOException("播放列表里没有清晰度")
+                playlistUrl = best.url
+                text = fetchText(playlistUrl, task)
+                playlist = M3u8.parse(text, playlistUrl)
+            }
+
+            if (playlist.segments.isEmpty()) throw IOException("播放列表里没有分片")
+
+            val fmp4 = playlist.looksFmp4
+            task.fileName = task.fileName
+                .replace(Regex("\\.m3u8.*$"), "")
+                .replace(Regex("\\.mp4$|\\.ts$"), "") +
+                (if (fmp4) ".mp4" else ".ts")
+            task.mimeType = if (fmp4) "video/mp4" else "video/mp2t"
+
+            val target = openTarget(app, task)
+            pendingUri = target.uri
+
+            val totalSteps = playlist.segments.size + if (playlist.mapUri != null) 1 else 0
+            var steps = 0
+            val keyCache = HashMap<String, ByteArray>()
+
+            target.stream.use { out ->
+                if (playlist.mapUri != null) {
+                    if (cancel.get()) throw CanceledException()
+                    val initBytes = fetchBytes(playlist.mapUri, task, cancel, 0, -1)
+                    out.write(initBytes)
+                    task.downloadedBytes += initBytes.size
+                    steps++
+                    notifyChanged()
+                }
+
+                for (segment in playlist.segments) {
+                    if (cancel.get()) throw CanceledException()
+                    var bytes = fetchBytes(segment.url, task, cancel, segment.rangeLength, segment.rangeOffset)
+                    val keyUri = segment.keyUri
+                    if (keyUri != null) {
+                        val key = keyCache.getOrPut(keyUri) {
+                            fetchBytes(keyUri, task, cancel, 0, -1)
+                        }
+                        bytes = decrypt(bytes, key, segment.iv ?: ivFromSequence(segment.sequence))
+                    }
+                    out.write(bytes)
+                    task.downloadedBytes += bytes.size
+                    steps++
+                    // 分片大小差异大，用已下体积按比例估总量，进度条才平滑
+                    if (steps > 0) {
+                        task.totalBytes = (task.downloadedBytes.toDouble() / steps * totalSteps).toLong()
+                    }
+                    notifyChanged()
+                }
+            }
+
+            if (Build.VERSION.SDK_INT >= 29 && pendingUri != null) publish(app, pendingUri)
+            task.savedUri = pendingUri
+            task.status = DownloadTask.Status.DONE
+            persist()
+            notifyChanged()
+        } catch (e: CanceledException) {
+            discard(app, pendingUri, task)
+            task.status = DownloadTask.Status.CANCELED
+            persist()
+            notifyChanged()
+        } catch (e: Exception) {
+            discard(app, pendingUri, task)
+            task.status = DownloadTask.Status.FAILED
+            task.message = e.message ?: e.javaClass.simpleName
+            persist()
+            notifyChanged()
+        }
+    }
+
+    private fun newConnection(url: String, task: DownloadTask): HttpURLConnection =
+        (URL(url).openConnection() as HttpURLConnection).apply {
+            connectTimeout = 15000
+            readTimeout = 25000
+            instanceFollowRedirects = true
+            setRequestProperty("User-Agent", UA)
+            if (task.referer.startsWith("http")) setRequestProperty("Referer", task.referer)
+            task.cookie?.let { setRequestProperty("Cookie", it) }
+        }
+
+    private fun fetchText(url: String, task: DownloadTask): String {
+        val conn = newConnection(url, task)
+        try {
+            val code = conn.responseCode
+            if (code !in 200..299) throw IOException("HTTP " + code)
+            return conn.inputStream.bufferedReader().use { it.readText() }
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun fetchBytes(
+        url: String,
+        task: DownloadTask,
+        cancel: AtomicBoolean,
+        rangeLength: Long,
+        rangeOffset: Long
+    ): ByteArray {
+        val conn = newConnection(url, task)
+        try {
+            if (rangeLength > 0) {
+                val start = if (rangeOffset >= 0) rangeOffset else 0L
+                conn.setRequestProperty("Range", "bytes=" + start + "-" + (start + rangeLength - 1))
+            }
+            val code = conn.responseCode
+            if (code !in 200..299) throw IOException("HTTP " + code)
+            val buffer = java.io.ByteArrayOutputStream()
+            conn.inputStream.use { input ->
+                val chunk = ByteArray(64 * 1024)
+                while (true) {
+                    if (cancel.get()) throw CanceledException()
+                    val read = input.read(chunk)
+                    if (read < 0) break
+                    buffer.write(chunk, 0, read)
+                }
+            }
+            return buffer.toByteArray()
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun decrypt(data: ByteArray, key: ByteArray, iv: ByteArray): ByteArray = try {
+        if (data.size < 32 || data.size % 16 != 0) {
+            data
+        } else {
+            val spec = javax.crypto.spec.SecretKeySpec(key, "AES")
+            val cipher = javax.crypto.Cipher.getInstance("AES/CBC/PKCS5Padding")
+            cipher.init(javax.crypto.Cipher.DECRYPT_MODE, spec, javax.crypto.spec.IvParameterSpec(iv))
+            cipher.doFinal(data)
+        }
+    } catch (e: Exception) {
+        data
+    }
+
+    /** EXT-X-KEY 没写 IV 时，按规范用分片序号（大端 128 位）当 IV */
+    private fun ivFromSequence(sequence: Long): ByteArray {
+        val iv = ByteArray(16)
+        for (i in 0 until 8) {
+            iv[15 - i] = ((sequence ushr (8 * i)) and 0xFF).toByte()
+        }
+        return iv
     }
 
     private class Target(val stream: java.io.OutputStream, val uri: Uri?)

@@ -558,11 +558,108 @@ class MainActivity : Activity() {
     }
 
     /**
+     * HLS：拉一次播放列表。
+     *  - master playlist → 拆成多档清晰度，每档一个可下载条目
+     *  - media playlist  → 用 EXTINF 之和补时长
+     */
+    private fun expandHls(item: MediaItem) {
+        var text: String? = null
+        try {
+            val conn = java.net.URL(item.url).openConnection() as java.net.HttpURLConnection
+            conn.connectTimeout = 10000
+            conn.readTimeout = 10000
+            conn.instanceFollowRedirects = true
+            conn.setRequestProperty("User-Agent", UA_CHROME)
+            if (item.pageUrl.startsWith("http")) {
+                conn.setRequestProperty("Referer", item.pageUrl)
+            }
+            CookieManager.getInstance().getCookie(item.url)?.let {
+                conn.setRequestProperty("Cookie", it)
+            }
+            if (conn.responseCode in 200..299) {
+                text = conn.inputStream.bufferedReader().use { it.readText() }
+            }
+            conn.disconnect()
+        } catch (e: Exception) {
+        }
+
+        val body = text ?: return
+        val playlist = try {
+            M3u8.parse(body, item.url)
+        } catch (e: Exception) {
+            return
+        }
+
+        if (playlist.isMaster && playlist.variants.isNotEmpty()) {
+            val variants = playlist.variants.sortedByDescending { it.height * 10000L + it.bandwidth / 1000 }
+            runOnUiThread {
+                items.remove(item.url)
+                variants.forEach { variant ->
+                    val vi = MediaItem(
+                        url = variant.url,
+                        kind = "hls",
+                        contentType = "application/vnd.apple.mpegurl",
+                        size = 0L,
+                        pageUrl = item.pageUrl,
+                        poster = item.poster,
+                        durationMs = 0L,
+                        width = variant.width,
+                        height = variant.height,
+                        played = item.played
+                    )
+                    items[vi.url] = vi
+                }
+                refreshFab()
+                if (sheetOpen) renderRows()
+            }
+            variants.forEach { v ->
+                probeQueue.execute { fillHlsDuration(item.copy(url = v.url), v.url) }
+            }
+        } else if (playlist.durationMs > 0) {
+            runOnUiThread {
+                val cur = items[item.url] ?: return@runOnUiThread
+                val updated = cur.copy(durationMs = playlist.durationMs)
+                items[item.url] = updated
+                metaViews[item.url]?.text = updated.metaLine
+                if (sheetOpen) renderRows()
+            }
+        }
+    }
+
+    private fun fillHlsDuration(template: MediaItem, url: String) {
+        try {
+            val conn = java.net.URL(url).openConnection() as java.net.HttpURLConnection
+            conn.connectTimeout = 10000
+            conn.readTimeout = 10000
+            conn.setRequestProperty("User-Agent", UA_CHROME)
+            if (template.pageUrl.startsWith("http")) {
+                conn.setRequestProperty("Referer", template.pageUrl)
+            }
+            if (conn.responseCode !in 200..299) return
+            val body = conn.inputStream.bufferedReader().use { it.readText() }
+            conn.disconnect()
+            val pl = M3u8.parse(body, url)
+            if (pl.durationMs <= 0) return
+            runOnUiThread {
+                val cur = items[url] ?: return@runOnUiThread
+                val updated = cur.copy(durationMs = pl.durationMs)
+                items[url] = updated
+                metaViews[url]?.text = updated.metaLine
+            }
+        } catch (e: Exception) {
+        }
+    }
+
+    /**
      * 补全元信息：文件大小、时长、分辨率。
      * 大小靠 Range 请求；时长和分辨率交给 MediaMetadataRetriever 读视频头。
      * 串行执行，避免十几个条目同时抢带宽。
      */
     private fun probeMeta(item: MediaItem) {
+        if (item.kind == "hls" && item.url.startsWith("http")) {
+            probeQueue.execute { expandHls(item) }
+            return
+        }
         probeQueue.execute {
             var size = item.size
             var duration = item.durationMs
@@ -594,8 +691,7 @@ class MainActivity : Activity() {
             } catch (e: Exception) {
             }
 
-            if ((item.kind == "mp4" || item.kind == "audio") && item.url.startsWith("http")) {
-                var retriever: android.media.MediaMetadataRetriever? = null
+            if ((item.kind == "mp4" || item.kind == "audio") && item.url.startsWith("http")) {                var retriever: android.media.MediaMetadataRetriever? = null
                 try {
                     val headers = HashMap<String, String>()
                     headers["User-Agent"] = UA_CHROME

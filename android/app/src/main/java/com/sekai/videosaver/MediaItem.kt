@@ -86,7 +86,7 @@ data class MediaItem(
         }
 
     val canDownloadDirectly: Boolean
-        get() = kind == "mp4" || kind == "audio"
+        get() = kind == "mp4" || kind == "audio" || kind == "hls"
 
     companion object {
         fun fromJson(json: String, pageUrl: String): MediaItem? = try {
