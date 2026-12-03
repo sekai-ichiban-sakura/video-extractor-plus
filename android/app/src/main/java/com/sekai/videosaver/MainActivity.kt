@@ -3,16 +3,23 @@ package com.sekai.videosaver
 import android.Manifest
 import android.app.Activity
 import android.app.DownloadManager
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.pm.PackageManager
+import android.content.res.ColorStateList
 import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
 import android.text.InputType
+import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.view.inputmethod.EditorInfo
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
@@ -21,9 +28,12 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
-import android.widget.Button
 import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.PopupMenu
+import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
@@ -32,52 +42,107 @@ import java.util.LinkedHashMap
 class MainActivity : Activity() {
 
     private lateinit var webView: WebView
-    private lateinit var urlBar: EditText
-    private lateinit var status: TextView
-    private lateinit var panel: LinearLayout
-    private lateinit var panelTitle: TextView
+    private lateinit var urlEdit: EditText
+    private lateinit var backBtn: TextView
+    private lateinit var progress: ProgressBar
+    private lateinit var fab: TextView
+    private lateinit var sheet: LinearLayout
+    private lateinit var sheetTitle: TextView
     private lateinit var listBox: LinearLayout
 
     private val items = LinkedHashMap<String, MediaItem>()
     private var pendingDownload: MediaItem? = null
+    private var sheetOpen = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        val root = LinearLayout(this).apply {
+        window.statusBarColor = COLOR_BG
+        window.navigationBarColor = COLOR_BG
+        var flags = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
+        if (Build.VERSION.SDK_INT >= 26) {
+            flags = flags or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+        }
+        window.decorView.systemUiVisibility = flags
+
+        val root = FrameLayout(this)
+
+        val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            layoutParams = ViewGroup.LayoutParams(MATCH, MATCH)
         }
 
-        val bar = LinearLayout(this).apply {
+        val header = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            setPadding(dp(8), dp(8), dp(8), dp(4))
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(4), dp(6), dp(4), dp(6))
+            setBackgroundColor(COLOR_BG)
+            elevation = dp(2).toFloat()
         }
 
-        urlBar = EditText(this).apply {
-            hint = "输入网址"
-            inputType = InputType.TYPE_TEXT_VARIATION_URI
+        backBtn = TextView(this).apply {
+            text = "‹"
+            textSize = 30f
+            gravity = Gravity.CENTER
+            setTextColor(COLOR_TEXT)
+            layoutParams = LinearLayout.LayoutParams(dp(40), dp(40))
+            setOnClickListener { goBack() }
+        }
+
+        val omnibox = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = round(COLOR_SURFACE, 20)
+            setPadding(dp(14), 0, dp(6), 0)
+            layoutParams = LinearLayout.LayoutParams(0, dp(40), 1f).apply {
+                marginStart = dp(4)
+                marginEnd = dp(8)
+            }
+        }
+
+        urlEdit = EditText(this).apply {
+            background = null
             setSingleLine()
+            textSize = 14f
+            setTextColor(COLOR_TEXT)
+            setHintTextColor(COLOR_SUB)
+            hint = "搜索或输入网址"
+            inputType = InputType.TYPE_TEXT_VARIATION_URI
+            imeOptions = EditorInfo.IME_ACTION_GO
+            setPadding(0, 0, 0, 0)
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            setOnEditorActionListener { _, actionId, _ ->
+                if (actionId == EditorInfo.IME_ACTION_GO) {
+                    loadInput()
+                    true
+                } else {
+                    false
+                }
+            }
         }
 
-        val go = Button(this).apply {
-            text = "打开"
-            setOnClickListener { loadInput() }
+        val menuBtn = TextView(this).apply {
+            text = "⋮"
+            textSize = 22f
+            gravity = Gravity.CENTER
+            setTextColor(COLOR_TEXT)
+            layoutParams = LinearLayout.LayoutParams(dp(40), dp(40))
+            setOnClickListener { showMenu(this) }
         }
 
-        bar.addView(urlBar)
-        bar.addView(go)
+        omnibox.addView(urlEdit)
+        header.addView(backBtn)
+        header.addView(omnibox)
+        header.addView(menuBtn)
 
-        status = TextView(this).apply {
-            text = "就绪"
-            textSize = 12f
-            setTextColor(Color.DKGRAY)
-            setPadding(dp(12), 0, dp(12), dp(4))
+        progress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 100
+            progressTintList = ColorStateList.valueOf(COLOR_ACCENT)
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(2))
+            visibility = View.GONE
         }
 
         webView = WebView(this).apply {
-            layoutParams = LinearLayout.LayoutParams(MATCH, 0, 1f)
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
             settings.apply {
                 javaScriptEnabled = true
                 domStorageEnabled = true
@@ -85,6 +150,10 @@ class MainActivity : Activity() {
                 mediaPlaybackRequiresUserGesture = false
                 cacheMode = WebSettings.LOAD_DEFAULT
                 mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+                // 去掉 UA 里的 "; wv"，让站点按普通 Chrome 对待，减少"请下载 App"的拦截页
+                userAgentString =
+                    "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 " +
+                        "(KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
             }
             addJavascriptInterface(Bridge(), "VS")
             webViewClient = object : WebViewClient() {
@@ -95,14 +164,18 @@ class MainActivity : Activity() {
                 ) {
                     super.onPageStarted(view, url, favicon)
                     items.clear()
-                    renderPanel()
+                    refreshFab()
+                    if (sheetOpen) renderRows()
+                    progress.visibility = View.VISIBLE
+                    progress.progress = 0
                     view?.evaluateJavascript(SnifferScript.JS, null)
                 }
 
                 override fun onPageFinished(view: WebView?, url: String?) {
                     super.onPageFinished(view, url)
-                    status.text = "已加载：" + (view?.title ?: url)
-                    urlBar.setText(url ?: "")
+                    progress.visibility = View.GONE
+                    urlEdit.setText(url ?: "")
+                    updateBackState()
                     view?.evaluateJavascript(SnifferScript.JS, null)
                 }
 
@@ -112,8 +185,6 @@ class MainActivity : Activity() {
                 ): Boolean {
                     val u = request?.url?.toString() ?: return false
                     if (!u.startsWith("http://") && !u.startsWith("https://")) {
-                        // 站点想跳自己的 App（bilibili://、snssdk1128:// 等），拦掉，
-                        // 否则当前页面会被抢走，停在半截。
                         return true
                     }
                     return false
@@ -128,7 +199,7 @@ class MainActivity : Activity() {
                         val kind = quickKind(url)
                         if (kind != null) {
                             runOnUiThread {
-                                addItem(MediaItem(url, kind, "", 0L, url))
+                                addItem(MediaItem(url, kind, "", 0L, url, null))
                             }
                         }
                     }
@@ -137,45 +208,101 @@ class MainActivity : Activity() {
             }
             webChromeClient = object : WebChromeClient() {
                 override fun onProgressChanged(view: WebView?, newProgress: Int) {
-                    if (newProgress < 100) status.text = "加载中 $newProgress%"
+                    if (newProgress < 100) {
+                        progress.visibility = View.VISIBLE
+                        progress.progress = newProgress
+                    } else {
+                        progress.visibility = View.GONE
+                    }
                 }
             }
         }
 
-        panel = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
+        content.addView(header)
+        content.addView(progress)
+        content.addView(webView)
+        root.addView(content)
+
+        fab = TextView(this).apply {
+            background = oval(COLOR_ACCENT)
+            setTextColor(Color.WHITE)
+            textSize = 14f
+            gravity = Gravity.CENTER
+            elevation = dp(6).toFloat()
             visibility = View.GONE
-            setBackgroundColor(Color.parseColor("#F2F2F2"))
+            setOnClickListener { showSheet() }
+            layoutParams = FrameLayout.LayoutParams(dp(52), dp(52), Gravity.BOTTOM or Gravity.END).apply {
+                marginEnd = dp(16)
+                bottomMargin = dp(24)
+            }
+        }
+        root.addView(fab)
+
+        sheet = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = roundTop(COLOR_BG, 16)
+            elevation = dp(16).toFloat()
+            visibility = View.GONE
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM
+            )
         }
 
-        panelTitle = TextView(this).apply {
-            textSize = 13f
-            setTextColor(Color.BLACK)
-            setPadding(dp(12), dp(8), dp(12), dp(4))
+        val handle = View(this).apply {
+            background = round(COLOR_SURFACE, 2)
+            layoutParams = LinearLayout.LayoutParams(dp(36), dp(4)).apply {
+                gravity = Gravity.CENTER_HORIZONTAL
+                topMargin = dp(8)
+            }
         }
+
+        val sheetHeader = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(16), dp(6), dp(8), dp(4))
+        }
+
+        sheetTitle = TextView(this).apply {
+            textSize = 15f
+            setTextColor(COLOR_TEXT)
+            typeface = Typeface.DEFAULT_BOLD
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+
+        val closeBtn = TextView(this).apply {
+            text = "×"
+            textSize = 24f
+            gravity = Gravity.CENTER
+            setTextColor(COLOR_SUB)
+            layoutParams = LinearLayout.LayoutParams(dp(40), dp(40))
+            setOnClickListener { hideSheet() }
+        }
+
+        sheetHeader.addView(sheetTitle)
+        sheetHeader.addView(closeBtn)
 
         listBox = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(8), 0, dp(8), dp(8))
+            setPadding(dp(8), 0, dp(8), dp(12))
         }
 
         val listScroll = ScrollView(this).apply {
-            layoutParams = LinearLayout.LayoutParams(MATCH, dp(200))
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(300))
             addView(listBox)
         }
 
-        panel.addView(panelTitle)
-        panel.addView(listScroll)
+        sheet.addView(handle)
+        sheet.addView(sheetHeader)
+        sheet.addView(listScroll)
+        root.addView(sheet)
 
-        root.addView(bar)
-        root.addView(status)
-        root.addView(webView)
-        root.addView(panel)
         setContentView(root)
 
         val incoming = intent?.dataString
         if (incoming != null && incoming.startsWith("http")) {
-            urlBar.setText(incoming)
+            urlEdit.setText(incoming)
             webView.loadUrl(incoming)
         } else {
             loadInput()
@@ -187,7 +314,7 @@ class MainActivity : Activity() {
         setIntent(intent)
         val incoming = intent?.dataString
         if (incoming != null && incoming.startsWith("http")) {
-            urlBar.setText(incoming)
+            urlEdit.setText(incoming)
             webView.loadUrl(incoming)
         }
     }
@@ -202,51 +329,96 @@ class MainActivity : Activity() {
 
     private fun addItem(item: MediaItem) {
         if (items.containsKey(item.url)) return
-        if (items.size >= 30) return
+        if (items.size >= 40) return
         items[item.url] = item
-        renderPanel()
+        refreshFab()
+        if (sheetOpen) renderRows()
     }
 
-    private fun renderPanel() {
-        listBox.removeAllViews()
+    private fun refreshFab() {
         if (items.isEmpty()) {
-            panel.visibility = View.GONE
+            fab.visibility = View.GONE
+            if (sheetOpen) hideSheet()
             return
         }
-        panel.visibility = View.VISIBLE
-        panelTitle.text = "发现 " + items.size + " 个媒体"
+        fab.text = items.size.toString()
+        fab.visibility = if (sheetOpen) View.GONE else View.VISIBLE
+    }
 
-        items.values.forEach { item ->
+    private fun showSheet() {
+        if (items.isEmpty()) return
+        renderRows()
+        sheetOpen = true
+        fab.visibility = View.GONE
+        sheet.visibility = View.VISIBLE
+        sheet.translationY = dp(400).toFloat()
+        sheet.animate().translationY(0f).setDuration(180).start()
+    }
+
+    private fun hideSheet() {
+        if (!sheetOpen) return
+        sheetOpen = false
+        sheet.animate().translationY(sheet.height.toFloat()).setDuration(160)
+            .withEndAction {
+                sheet.visibility = View.GONE
+                if (items.isNotEmpty()) fab.visibility = View.VISIBLE
+            }
+            .start()
+    }
+
+    private fun renderRows() {
+        listBox.removeAllViews()
+        sheetTitle.text = "找到 " + items.size + " 个视频"
+
+        val sorted = items.values.sortedByDescending { it.size }
+
+        sorted.forEach { item ->
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
-                setPadding(0, dp(6), 0, dp(6))
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(8), dp(8), dp(8), dp(8))
             }
+
+            val thumb = ImageView(this).apply {
+                layoutParams = LinearLayout.LayoutParams(dp(96), dp(54))
+                scaleType = ImageView.ScaleType.CENTER_CROP
+                background = round(COLOR_SURFACE, 6)
+                clipToOutline = true
+            }
+
+            ThumbLoader.load(item.poster, item.pageUrl, thumb)
 
             val info = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
+                setPadding(dp(12), 0, dp(8), 0)
                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
             }
 
             info.addView(TextView(this).apply {
-                text = item.label + " · " + item.sizeText
-                textSize = 13f
-                setTextColor(Color.BLACK)
+                text = item.downloadName
+                textSize = 14f
+                setTextColor(COLOR_TEXT)
+                maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.MIDDLE
             })
 
             info.addView(TextView(this).apply {
-                text = item.downloadName
-                textSize = 11f
-                setTextColor(Color.GRAY)
-                maxLines = 1
+                text = item.label + "  ·  " + item.sizeText
+                textSize = 12f
+                setTextColor(COLOR_SUB)
+                setPadding(0, dp(3), 0, 0)
             })
 
-            val action = Button(this).apply {
+            val action = TextView(this).apply {
                 text = if (item.canDownloadDirectly) "下载" else "待支持"
-                textSize = 12f
-                isEnabled = item.canDownloadDirectly
+                textSize = 13f
+                gravity = Gravity.CENTER
+                setTextColor(if (item.canDownloadDirectly) COLOR_ACCENT else COLOR_SUB)
+                setPadding(dp(12), dp(8), dp(12), dp(8))
                 setOnClickListener { download(item) }
             }
 
+            row.addView(thumb)
             row.addView(info)
             row.addView(action)
             listBox.addView(row)
@@ -254,6 +426,10 @@ class MainActivity : Activity() {
     }
 
     private fun download(item: MediaItem) {
+        if (!item.canDownloadDirectly) {
+            Toast.makeText(this, "HLS / DASH 需要合并，下一步支持", Toast.LENGTH_SHORT).show()
+            return
+        }
         if (Build.VERSION.SDK_INT < 29 &&
             checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED
         ) {
@@ -283,6 +459,7 @@ class MainActivity : Activity() {
             }
             dm.enqueue(request)
             Toast.makeText(this, "开始下载：" + item.downloadName, Toast.LENGTH_SHORT).show()
+            hideSheet()
         } catch (e: Exception) {
             Toast.makeText(this, "下载失败：" + e.message, Toast.LENGTH_LONG).show()
         }
@@ -308,6 +485,30 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun showMenu(anchor: View) {
+        val popup = PopupMenu(this, anchor)
+        popup.menu.add("刷新")
+        popup.menu.add("复制当前链接")
+        popup.menu.add("清空媒体列表")
+        popup.setOnMenuItemClickListener { menuItem ->
+            when (menuItem.title.toString()) {
+                "刷新" -> webView.reload()
+                "复制当前链接" -> {
+                    val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                    cm.setPrimaryClip(ClipData.newPlainText("url", webView.url ?: ""))
+                    Toast.makeText(this, "已复制", Toast.LENGTH_SHORT).show()
+                }
+                "清空媒体列表" -> {
+                    items.clear()
+                    refreshFab()
+                    Toast.makeText(this, "已清空", Toast.LENGTH_SHORT).show()
+                }
+            }
+            true
+        }
+        popup.show()
+    }
+
     private fun quickKind(url: String): String? {
         val u = url.lowercase()
         if (u.contains(".m3u8")) return "hls"
@@ -318,16 +519,33 @@ class MainActivity : Activity() {
     }
 
     private fun loadInput() {
-        var input = urlBar.text.toString().trim()
+        var input = urlEdit.text.toString().trim()
         if (input.isEmpty()) input = "https://www.bing.com"
         if (!input.startsWith("http://") && !input.startsWith("https://")) {
             input = "https://$input"
         }
-        urlBar.setText(input)
+        urlEdit.setText(input)
         webView.loadUrl(input)
+        urlEdit.clearFocus()
+    }
+
+    private fun goBack() {
+        if (this::webView.isInitialized && webView.canGoBack()) {
+            webView.goBack()
+        } else {
+            finish()
+        }
+    }
+
+    private fun updateBackState() {
+        backBtn.alpha = if (webView.canGoBack()) 1f else 0.35f
     }
 
     override fun onBackPressed() {
+        if (sheetOpen) {
+            hideSheet()
+            return
+        }
         if (this::webView.isInitialized && webView.canGoBack()) {
             webView.goBack()
         } else {
@@ -342,10 +560,35 @@ class MainActivity : Activity() {
         super.onDestroy()
     }
 
+    private fun round(color: Int, radiusDp: Int): GradientDrawable =
+        GradientDrawable().apply {
+            setColor(color)
+            cornerRadius = dp(radiusDp).toFloat()
+        }
+
+    private fun oval(color: Int): GradientDrawable =
+        GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(color)
+        }
+
+    private fun roundTop(color: Int, radiusDp: Int): GradientDrawable {
+        val r = dp(radiusDp).toFloat()
+        return GradientDrawable().apply {
+            setColor(color)
+            cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)
+        }
+    }
+
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 
     companion object {
-        private const val MATCH = ViewGroup.LayoutParams.MATCH_PARENT
         private const val REQ_STORAGE = 1001
+
+        private val COLOR_BG = 0xFFFFFFFF.toInt()
+        private val COLOR_SURFACE = 0xFFF1F3F4.toInt()
+        private val COLOR_TEXT = 0xFF202124.toInt()
+        private val COLOR_SUB = 0xFF5F6368.toInt()
+        private val COLOR_ACCENT = 0xFF1A73E8.toInt()
     }
 }

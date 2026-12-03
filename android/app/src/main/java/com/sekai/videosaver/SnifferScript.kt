@@ -36,6 +36,16 @@ object SnifferScript {
     return '';
   }
 
+  function posterUrl() {
+    try {
+      var v = document.querySelector('video');
+      if (v && v.poster) return absolute(v.poster);
+      var m = document.querySelector('meta[property="og:image"]');
+      if (m && m.content) return absolute(m.content);
+    } catch (e) {}
+    return '';
+  }
+
   function report(url, ct, size) {
     if (!url) return;
     var abs = absolute(String(url));
@@ -44,7 +54,7 @@ object SnifferScript {
     if (!k) return;
     if (seen[abs]) return;
     seen[abs] = 1;
-    post({ url: abs, kind: k, ct: ct || '', size: size || 0 });
+    post({ url: abs, kind: k, ct: ct || '', size: size || 0, poster: posterUrl() });
   }
 
   var originalFetch = window.fetch;

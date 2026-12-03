@@ -7,7 +7,8 @@ data class MediaItem(
     val kind: String,
     val contentType: String,
     val size: Long,
-    val pageUrl: String
+    val pageUrl: String,
+    val poster: String? = null
 ) {
     val label: String
         get() = when (kind) {
@@ -53,7 +54,8 @@ data class MediaItem(
                     kind = o.optString("kind", "mp4"),
                     contentType = o.optString("ct", ""),
                     size = o.optLong("size", 0L),
-                    pageUrl = pageUrl
+                    pageUrl = pageUrl,
+                    poster = o.optString("poster", "").takeIf { it.startsWith("http") }
                 )
             }
         } catch (e: Exception) {
