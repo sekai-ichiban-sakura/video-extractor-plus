@@ -83,7 +83,7 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(4), 0, dp(4), 0)
             setBackgroundColor(COLOR_BG)
-            layoutParams = LinearLayout.LayoutParams(MATCH, dp(56))
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(56))
         }
 
         backBtn = ImageButton(this).apply {
@@ -153,7 +153,7 @@ class MainActivity : Activity() {
 
         val divider = View(this).apply {
             setBackgroundColor(COLOR_DIVIDER)
-            layoutParams = LinearLayout.LayoutParams(MATCH, dp(1))
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1))
         }
 
         progress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
