@@ -38,7 +38,7 @@ object DownloadEngine {
             "(KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
 
     private val pool = Executors.newFixedThreadPool(2)
-    private val segmentPool = Executors.newFixedThreadPool(4)
+    private val segmentPool = Executors.newFixedThreadPool(6)
     private val main = Handler(Looper.getMainLooper())
     private val tasks = CopyOnWriteArrayList<DownloadTask>()
     private var listener: (() -> Unit)? = null
@@ -185,7 +185,37 @@ object DownloadEngine {
         }
     }
 
+    /**
+     * 直链下载：先探一下服务器是否支持 Range。
+     * 支持且文件够大就走 4 连接分段下载，否则回退单连接。
+     */
     private fun runDirect(app: Context, task: DownloadTask, cancel: AtomicBoolean) {
+        var total = -1L
+        var supportsRange = false
+        try {
+            val probe = newConnection(task.url, task)
+            probe.setRequestProperty("Range", "bytes=0-1")
+            val code = probe.responseCode
+            if (code == 206) {
+                supportsRange = true
+                val contentRange = probe.getHeaderField("Content-Range")
+                total = contentRange?.substringAfterLast('/')?.trim()?.toLongOrNull() ?: -1L
+            }
+            try {
+                probe.disconnect()
+            } catch (e: Exception) {
+            }
+        } catch (e: Exception) {
+        }
+
+        if (supportsRange && total > 4L * 1024 * 1024) {
+            runParallel(app, task, cancel, total)
+        } else {
+            runSingle(app, task, cancel)
+        }
+    }
+
+    private fun runSingle(app: Context, task: DownloadTask, cancel: AtomicBoolean) {
         var conn: HttpURLConnection? = null
         var pendingUri: Uri? = null
         try {
@@ -246,6 +276,144 @@ object DownloadEngine {
         }
     }
 
+    /** 4 连接分段下载到临时文件，完成后整份拷进媒体库 */
+    private fun runParallel(app: Context, task: DownloadTask, cancel: AtomicBoolean, total: Long) {
+        var pendingUri: Uri? = null
+        var temp: File? = null
+        try {
+            task.status = DownloadTask.Status.RUNNING
+            task.totalBytes = total
+            notifyChanged()
+
+            val tmp = File(app.cacheDir, "dl_" + task.id + ".part")
+            temp = tmp
+            java.io.RandomAccessFile(tmp, "rw").use { it.setLength(total) }
+
+            val parts = 4
+            val chunk = total / parts
+            val counter = java.util.concurrent.atomic.AtomicLong(0)
+            val failure = java.util.concurrent.atomic.AtomicReference<Exception?>(null)
+            val latch = java.util.concurrent.CountDownLatch(parts)
+
+            for (p in 0 until parts) {
+                val start = p * chunk
+                val end = if (p == parts - 1) total - 1 else start + chunk - 1
+                if (end < start) {
+                    latch.countDown()
+                    continue
+                }
+                segmentPool.execute {
+                    try {
+                        downloadRange(task, cancel, start, end, tmp, counter)
+                    } catch (e: Exception) {
+                        failure.compareAndSet(null, e)
+                    } finally {
+                        latch.countDown()
+                    }
+                }
+            }
+
+            while (!latch.await(400, java.util.concurrent.TimeUnit.MILLISECONDS)) {
+                if (cancel.get()) throw CanceledException()
+                task.downloadedBytes = counter.get()
+                notifyChanged()
+            }
+            failure.get()?.let { throw it }
+            if (cancel.get()) throw CanceledException()
+            task.downloadedBytes = counter.get()
+            notifyChanged()
+
+            val target = openTarget(app, task)
+            pendingUri = target.uri
+            target.stream.use { out ->
+                tmp.inputStream().use { input ->
+                    val buf = ByteArray(256 * 1024)
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n < 0) break
+                        out.write(buf, 0, n)
+                    }
+                }
+            }
+            tmp.delete()
+
+            if (Build.VERSION.SDK_INT >= 29 && pendingUri != null) publish(app, pendingUri)
+            task.savedUri = pendingUri
+            task.status = DownloadTask.Status.DONE
+            persist()
+            notifyChanged()
+        } catch (e: CanceledException) {
+            discard(app, pendingUri, task)
+            task.status = DownloadTask.Status.CANCELED
+            persist()
+            notifyChanged()
+        } catch (e: Exception) {
+            discard(app, pendingUri, task)
+            task.status = DownloadTask.Status.FAILED
+            task.message = e.message ?: e.javaClass.simpleName
+            persist()
+            notifyChanged()
+        } finally {
+            try {
+                temp?.delete()
+            } catch (e: Exception) {
+            }
+        }
+    }
+
+    /** 下载 [start, end] 区间写入临时文件；断线从断点续，最多 4 次 */
+    private fun downloadRange(
+        task: DownloadTask,
+        cancel: AtomicBoolean,
+        start: Long,
+        end: Long,
+        file: File,
+        counter: java.util.concurrent.atomic.AtomicLong
+    ) {
+        var pos = start
+        var attempt = 0
+        while (pos <= end) {
+            if (cancel.get()) throw CanceledException()
+            attempt++
+            var conn: HttpURLConnection? = null
+            try {
+                conn = newConnection(task.url, task)
+                conn.setRequestProperty("Range", "bytes=" + pos + "-" + end)
+                val code = conn.responseCode
+                if (code !in 200..299) throw httpError(code)
+                java.io.RandomAccessFile(file, "rw").use { raf ->
+                    raf.seek(pos)
+                    conn.inputStream.use { input ->
+                        val buf = ByteArray(128 * 1024)
+                        while (true) {
+                            if (cancel.get()) throw CanceledException()
+                            val n = input.read(buf)
+                            if (n < 0) break
+                            raf.write(buf, 0, n)
+                            pos += n
+                            counter.addAndGet(n.toLong())
+                        }
+                    }
+                }
+                if (pos > end) return
+                throw IOException("连接提前结束")
+            } catch (e: CanceledException) {
+                throw e
+            } catch (e: Exception) {
+                if (attempt >= 4) throw e
+                try {
+                    Thread.sleep(500L * attempt)
+                } catch (ie: InterruptedException) {
+                }
+            } finally {
+                try {
+                    conn?.disconnect()
+                } catch (e: Exception) {
+                }
+            }
+        }
+    }
+
     private fun runHls(app: Context, task: DownloadTask, cancel: AtomicBoolean) {
         var pendingUri: Uri? = null
         try {
@@ -297,50 +465,62 @@ object DownloadEngine {
                     notifyChanged()
                 }
 
-                // 分片之间互不依赖，按批并发下载再按序写入。
-                // 串行是最主要的瓶颈：每片都要重新握手，带宽根本吃不满。
+                // 连续流水线：写第 N 片时，后面 6 片已经在下载。
+                // 原来固定 4 片一批，必须等最慢的一片才写，快的线程白等。
                 val segments = playlist.segments
-                val batchSize = 4
-                var index = 0
-                while (index < segments.size) {
+                val window = 6
+                val results = java.util.concurrent.ConcurrentHashMap<Int, ByteArray>()
+                val failure = java.util.concurrent.atomic.AtomicReference<Exception?>(null)
+                val lock = java.lang.Object()
+                var submitted = 0
+                var written = 0
+
+                while (written < segments.size) {
                     if (cancel.get()) throw CanceledException()
-                    val end = minOf(index + batchSize, segments.size)
 
-                    val futures = ArrayList<java.util.concurrent.Future<ByteArray>>(end - index)
-                    for (k in index until end) {
-                        val segment = segments[k]
-                        futures.add(segmentPool.submit(java.util.concurrent.Callable {
-                            if (cancel.get()) throw CanceledException()
-                            var bytes = fetchBytes(
-                                segment.url, task, cancel,
-                                segment.rangeLength, segment.rangeOffset
-                            )
-                            val keyUri = segment.keyUri
-                            if (keyUri != null) {
-                                val key = keys[keyUri]
-                                if (key != null) {
-                                    bytes = decrypt(bytes, key, segment.iv ?: ivFromSequence(segment.sequence))
+                    while (submitted < segments.size && submitted - written < window) {
+                        val index = submitted
+                        val segment = segments[index]
+                        segmentPool.execute {
+                            try {
+                                if (cancel.get()) throw CanceledException()
+                                var bytes = fetchBytesRetry(
+                                    segment.url, task, cancel,
+                                    segment.rangeLength, segment.rangeOffset
+                                )
+                                val keyUri = segment.keyUri
+                                if (keyUri != null) {
+                                    val key = keys[keyUri]
+                                    if (key != null) {
+                                        bytes = decrypt(bytes, key, segment.iv ?: ivFromSequence(segment.sequence))
+                                    }
                                 }
+                                results[index] = bytes
+                            } catch (e: Exception) {
+                                failure.compareAndSet(null, e)
+                            } finally {
+                                synchronized(lock) { lock.notifyAll() }
                             }
-                            bytes
-                        }))
+                        }
+                        submitted++
                     }
 
-                    for (future in futures) {
-                        val bytes = try {
-                            future.get()
-                        } catch (e: java.util.concurrent.ExecutionException) {
-                            throw (e.cause as? Exception) ?: e
-                        }
-                        out.write(bytes)
-                        task.downloadedBytes += bytes.size
-                        steps++
+                    var data = results.remove(written)
+                    while (data == null) {
+                        failure.get()?.let { throw it }
+                        if (cancel.get()) throw CanceledException()
+                        synchronized(lock) { lock.wait(200) }
+                        data = results.remove(written)
                     }
+
+                    out.write(data)
+                    task.downloadedBytes += data.size
+                    steps++
                     if (steps > 0) {
                         task.totalBytes = (task.downloadedBytes.toDouble() / steps * totalSteps).toLong()
                     }
                     notifyChanged()
-                    index = end
+                    written++
                 }
             }
 
@@ -379,8 +559,8 @@ object DownloadEngine {
 
     private fun newConnection(url: String, task: DownloadTask): HttpURLConnection =
         (URL(url).openConnection() as HttpURLConnection).apply {
-            connectTimeout = 15000
-            readTimeout = 25000
+            connectTimeout = 20000
+            readTimeout = 40000
             instanceFollowRedirects = true
             setRequestProperty("User-Agent", UA)
             setRequestProperty("Accept", "*/*")
@@ -395,14 +575,58 @@ object DownloadEngine {
         }
 
     private fun fetchText(url: String, task: DownloadTask): String {
-        val conn = newConnection(url, task)
-        try {
-            val code = conn.responseCode
-            if (code !in 200..299) throw httpError(code)
-            return conn.inputStream.bufferedReader().use { it.readText() }
-        } finally {
-            conn.disconnect()
+        var last: Exception? = null
+        for (attempt in 1..3) {
+            val conn = newConnection(url, task)
+            try {
+                val code = conn.responseCode
+                if (code !in 200..299) throw httpError(code)
+                return conn.inputStream.bufferedReader().use { it.readText() }
+            } catch (e: Exception) {
+                last = e
+                if (attempt < 3) {
+                    try {
+                        Thread.sleep(500L * attempt)
+                    } catch (ie: InterruptedException) {
+                    }
+                }
+            } finally {
+                try {
+                    conn.disconnect()
+                } catch (e: Exception) {
+                }
+            }
         }
+        throw last ?: IOException("播放列表获取失败")
+    }
+
+    /** 带重试的分片拉取：超时/断连自动重试 3 次，指数退避 */
+    private fun fetchBytesRetry(
+        url: String,
+        task: DownloadTask,
+        cancel: AtomicBoolean,
+        rangeLength: Long,
+        rangeOffset: Long,
+        attempts: Int = 3
+    ): ByteArray {
+        var last: Exception? = null
+        for (a in 1..attempts) {
+            if (cancel.get()) throw CanceledException()
+            try {
+                return fetchBytes(url, task, cancel, rangeLength, rangeOffset)
+            } catch (e: CanceledException) {
+                throw e
+            } catch (e: Exception) {
+                last = e
+                if (a < attempts) {
+                    try {
+                        Thread.sleep(400L * a)
+                    } catch (ie: InterruptedException) {
+                    }
+                }
+            }
+        }
+        throw last ?: IOException("下载失败")
     }
 
     private fun fetchBytes(
