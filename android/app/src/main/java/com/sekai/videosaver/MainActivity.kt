@@ -1327,17 +1327,23 @@ class MainActivity : Activity() {
 
     private fun showMenu(anchor: View) {
         val popup = PopupMenu(this, anchor)
-        popup.menu.add("历史记录 (" + HistoryStore.all(this).size + ")")
         popup.menu.add("下载任务 (" + DownloadEngine.snapshot().size + ")")
+        popup.menu.add("历史记录 (" + HistoryStore.all(this).size + ")")
         popup.menu.add("刷新")
         popup.menu.add("复制当前链接")
         popup.menu.add("清空媒体列表")
         popup.menu.add("内置测试页")
+        popup.menu.add("关于 · v" + versionName())
         popup.setOnMenuItemClickListener { menuItem ->
             val title = menuItem.title.toString()
             when {
                 title.startsWith("历史记录") -> showHistory()
                 title.startsWith("下载任务") -> showDownloads()
+                title.startsWith("关于") -> Toast.makeText(
+                    this,
+                    "视频下载器 v" + versionName() + "  ·  内核 Chromium",
+                    Toast.LENGTH_SHORT
+                ).show()
                 title == "刷新" -> webView.reload()
                 title == "内置测试页" -> webView.loadUrl("file:///android_asset/selftest.html")
                 title == "复制当前链接" -> {
@@ -1356,8 +1362,13 @@ class MainActivity : Activity() {
         popup.show()
     }
 
-    private fun hostOf(url: String): String = try {
-        android.net.Uri.parse(url).host ?: ""
+    private fun versionName(): String = try {
+        packageManager.getPackageInfo(packageName, 0).versionName ?: "?"
+    } catch (e: Exception) {
+        "?"
+    }
+
+    private fun hostOf(url: String): String = try {        android.net.Uri.parse(url).host ?: ""
     } catch (e: Exception) {
         ""
     }
