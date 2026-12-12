@@ -265,7 +265,7 @@ object DownloadEngine {
         } catch (e: Exception) {
             discard(app, pendingUri, task)
             task.status = DownloadTask.Status.FAILED
-            task.message = e.message ?: e.javaClass.simpleName
+            task.message = friendlyMessage(e)
             persist()
             notifyChanged()
         } finally {
@@ -350,7 +350,7 @@ object DownloadEngine {
         } catch (e: Exception) {
             discard(app, pendingUri, task)
             task.status = DownloadTask.Status.FAILED
-            task.message = e.message ?: e.javaClass.simpleName
+            task.message = friendlyMessage(e)
             persist()
             notifyChanged()
         } finally {
@@ -537,9 +537,37 @@ object DownloadEngine {
         } catch (e: Exception) {
             discard(app, pendingUri, task)
             task.status = DownloadTask.Status.FAILED
-            task.message = e.message ?: e.javaClass.simpleName
+            task.message = friendlyMessage(e)
             persist()
             notifyChanged()
+        }
+    }
+
+    /** 把底层异常翻成人能看懂的说明 */
+    private fun friendlyMessage(e: Exception): String {
+        val m = (e.message ?: "").lowercase()
+        return when {
+            m.contains("connection closed") ||
+                m.contains("unexpected end of stream") ||
+                m.contains("eof") ->
+                "连接被服务器中断（可重试）"
+
+            m.contains("timeout") || m.contains("timed out") ->
+                "网络超时（可重试）"
+
+            m.contains("connection reset") || m.contains("broken pipe") ->
+                "连接被重置（可重试）"
+
+            m.contains("unable to resolve host") || m.contains("unknownhost") ->
+                "域名解析失败，检查代理是否在线"
+
+            m.contains("certificate") || m.contains("ssl") || m.contains("trust anchor") ->
+                "HTTPS 证书校验失败（代理拦截或证书过期）"
+
+            m.contains("too many") || m.contains("429") ->
+                "请求过于频繁，被服务器限流"
+
+            else -> e.message ?: e.javaClass.simpleName
         }
     }
 
@@ -644,6 +672,7 @@ object DownloadEngine {
             }
             val code = conn.responseCode
             if (code !in 200..299) throw httpError(code)
+            val expected = conn.contentLengthLong
             val buffer = java.io.ByteArrayOutputStream()
             conn.inputStream.use { input ->
                 val chunk = ByteArray(128 * 1024)
@@ -653,6 +682,13 @@ object DownloadEngine {
                     if (read < 0) break
                     buffer.write(chunk, 0, read)
                 }
+            }
+            // 连接被对端提前关掉时，流会正常返回 EOF 但字节数不足，
+            // 不校验就会写进一个截断的分片，产物直接坏掉。
+            if (expected > 0 && buffer.size().toLong() != expected) {
+                throw IOException(
+                    "数据不完整（" + buffer.size() + "/" + expected + " 字节），连接被中断"
+                )
             }
             return buffer.toByteArray()
         } finally {

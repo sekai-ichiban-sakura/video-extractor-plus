@@ -11,8 +11,8 @@ android {
         applicationId = "com.sekai.videosaver"
         minSdk = 26
         targetSdk = 34
-        versionCode = 100
-        versionName = "1.0.0"
+        versionCode = 101
+        versionName = "1.0.1"
 
         // 只打 arm64，APK 体积直接砍掉四分之三
         ndk {
