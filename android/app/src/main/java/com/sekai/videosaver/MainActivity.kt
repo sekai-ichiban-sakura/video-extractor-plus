@@ -62,6 +62,9 @@ class MainActivity : Activity() {
     private lateinit var histTitle: TextView
     private lateinit var histList: LinearLayout
     private lateinit var histScroll: ScrollView
+    private lateinit var snack: LinearLayout
+    private lateinit var snackText: TextView
+    private var snackHide: Runnable? = null
     private lateinit var dlScroll: ScrollView
     private lateinit var mediaScroll: ScrollView
 
@@ -543,6 +546,39 @@ class MainActivity : Activity() {
         histSheet.addView(histScroll)
         root.addView(histSheet)
 
+        // ---- 下载提示条（Chrome 的 snackbar 形态） ----
+        snack = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = round(0xFF323232.toInt(), 8)
+            setPadding(dp(16), dp(11), dp(16), dp(11))
+            visibility = View.GONE
+            alpha = 0f
+            setOnClickListener {
+                hideSnack()
+                showDownloads()
+            }
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM
+            ).apply {
+                leftMargin = dp(16)
+                rightMargin = dp(16)
+                bottomMargin = dp(76)
+            }
+        }
+
+        snackText = TextView(this).apply {
+            textSize = 13f
+            setTextColor(0xFFFFFFFF.toInt())
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.MIDDLE
+        }
+
+        snack.addView(snackText)
+        root.addView(snack)
+
         setContentView(root)
 
         DownloadEngine.init(this)
@@ -619,14 +655,11 @@ class MainActivity : Activity() {
             item
         }
 
-        // 同一路视频的不同清晰度/分片会以不同 URL 出现，按「同域名 + 时长接近」折叠，
+        // 同一路视频的不同清晰度/镜像会以不同 URL 出现，按「同片名 / 同时长同域」折叠，
         // 只保留清晰度最高（再比体积）的那条。
-        if (fixed.played && fixed.durationMs > 0) {
+        if (fixed.played) {
             val twin = items.values.firstOrNull {
-                it.played &&
-                    it.durationMs > 0 &&
-                    kotlin.math.abs(it.durationMs - fixed.durationMs) <= 1500 &&
-                    hostOf(it.url) == hostOf(fixed.url)
+                it.played && it.url != fixed.url && isSameVideo(it, fixed)
             }
             if (twin != null) {
                 items.remove(twin.url)
@@ -1056,6 +1089,31 @@ class MainActivity : Activity() {
         DownloadEngine.enqueue(this, item)
         hideSheet()
         renderDownloads()
+        val n = DownloadEngine.activeCount()
+        showSnack("正在下载 " + n + " 个任务 · " + item.downloadName + "   点击查看")
+    }
+
+    /** 底部提示条：4 秒后自动消失，点击进下载列表 */
+    private fun showSnack(text: String) {
+        if (!this::snack.isInitialized) return
+        snackHide?.let { snack.removeCallbacks(it) }
+        snackText.text = text
+        snack.visibility = View.VISIBLE
+        snack.animate().alpha(1f).setDuration(160).start()
+        val hide = Runnable {
+            snack.animate().alpha(0f).setDuration(200)
+                .withEndAction { snack.visibility = View.GONE }
+                .start()
+        }
+        snackHide = hide
+        snack.postDelayed(hide, 4000)
+    }
+
+    private fun hideSnack() {
+        snackHide?.let { snack.removeCallbacks(it) }
+        snack.animate().alpha(0f).setDuration(140)
+            .withEndAction { snack.visibility = View.GONE }
+            .start()
     }
 
     private fun showDownloads() {
@@ -1399,6 +1457,40 @@ class MainActivity : Activity() {
         packageManager.getPackageInfo(packageName, 0).versionName ?: "?"
     } catch (e: Exception) {
         "?"
+    }
+
+    /**
+     * 判断两条媒体系不是同一个视频。
+     * 同页多源的典型形态：同一片名挂在不同 CDN 主机上，或片名只差清晰度后缀
+     * （xxx-720.mp4 / xxx-1080.mp4）。所以先比"片名签名"，再看时长+同域。
+     */
+    private fun isSameVideo(a: MediaItem, b: MediaItem): Boolean {
+        val sa = signature(a.url)
+        val sb = signature(b.url)
+        if (sa.isNotEmpty() && sa == sb) return true
+
+        val bothTimed = a.durationMs > 0 && b.durationMs > 0 &&
+            kotlin.math.abs(a.durationMs - b.durationMs) <= 1500
+        if (!bothTimed) return false
+
+        // 时长相同但片名不同：只有同域才敢认为是同一路的不同码率
+        return hostOf(a.url) == hostOf(b.url)
+    }
+
+    /** 从 URL 里提取"片名签名"：去掉清晰度、扩展名、CDN 主机差异 */
+    private fun signature(url: String): String {
+        val path = url.substringBefore('?').substringBefore('#').lowercase()
+        var name = path.substringAfterLast('/')
+        if (name.isEmpty()) return ""
+        name = name.substringBeforeLast('.', name)
+        name = Regex("(^|[-_.])(\\d{3,4}p|hd|sd|fhd|uhd|4k|2k|hires|high|low|mid)([-_.]|$)")
+            .replace(name, "_")
+        name = Regex("[-_.]{2,}").replace(name, "_").trim('-', '_', '.')
+        if (name.length < 5) return ""
+        if (name in setOf("video", "index", "play", "media", "master", "stream", "download", "file")) {
+            return ""
+        }
+        return name
     }
 
     private fun hostOf(url: String): String = try {        android.net.Uri.parse(url).host ?: ""

@@ -39,6 +39,10 @@ object DownloadEngine {
 
     private val pool = Executors.newFixedThreadPool(2)
     private val segmentPool = Executors.newFixedThreadPool(6)
+
+    /** 自适应并发：默认 6，遇到 429/503 减半，连续成功再慢慢加回来 */
+    private val concurrencyLimit = java.util.concurrent.atomic.AtomicInteger(6)
+    private val successStreak = java.util.concurrent.atomic.AtomicInteger(0)
     private val main = Handler(Looper.getMainLooper())
     private val tasks = CopyOnWriteArrayList<DownloadTask>()
     private var listener: (() -> Unit)? = null
@@ -400,11 +404,12 @@ object DownloadEngine {
             } catch (e: CanceledException) {
                 throw e
             } catch (e: Exception) {
-                if (attempt >= 4) throw e
-                try {
-                    Thread.sleep(500L * attempt)
-                } catch (ie: InterruptedException) {
-                }
+                val code = httpCodeOf(e)
+                if (code in 400..499 && code != 408 && code != 429) throw e
+                if (isFatal(e)) throw e
+                if (code == 429 || code == 503) dropConcurrency()
+                if (attempt >= 5) throw e
+                sleepBackoff(attempt, retryAfterOf(e))
             } finally {
                 try {
                     conn?.disconnect()
@@ -478,7 +483,9 @@ object DownloadEngine {
                 while (written < segments.size) {
                     if (cancel.get()) throw CanceledException()
 
-                    while (submitted < segments.size && submitted - written < window) {
+                    while (submitted < segments.size &&
+                        submitted - written < minOf(window, concurrencyLimit.get())
+                    ) {
                         val index = submitted
                         val segment = segments[index]
                         segmentPool.execute {
@@ -628,33 +635,83 @@ object DownloadEngine {
         throw last ?: IOException("播放列表获取失败")
     }
 
-    /** 带重试的分片拉取：超时/断连自动重试 3 次，指数退避 */
+    /** 带重试的分片拉取：分类重试 + 指数退避 + 抖动；429/503 时降低并发 */
     private fun fetchBytesRetry(
         url: String,
         task: DownloadTask,
         cancel: AtomicBoolean,
         rangeLength: Long,
         rangeOffset: Long,
-        attempts: Int = 3
+        attempts: Int = 5
     ): ByteArray {
         var last: Exception? = null
         for (a in 1..attempts) {
             if (cancel.get()) throw CanceledException()
             try {
-                return fetchBytes(url, task, cancel, rangeLength, rangeOffset)
+                val bytes = fetchBytes(url, task, cancel, rangeLength, rangeOffset)
+                bumpConcurrency()
+                return bytes
             } catch (e: CanceledException) {
                 throw e
             } catch (e: Exception) {
                 last = e
-                if (a < attempts) {
-                    try {
-                        Thread.sleep(400L * a)
-                    } catch (ie: InterruptedException) {
-                    }
+                // 4xx（除 408/429）重试也没用，直接失败，避免放大请求
+                val code = httpCodeOf(e)
+                if (code in 400..499 && code != 408 && code != 429) throw e
+                if (isFatal(e)) throw e
+
+                if (code == 429 || code == 503) {
+                    dropConcurrency()
                 }
+                if (a < attempts) sleepBackoff(a, retryAfterOf(e))
             }
         }
         throw last ?: IOException("下载失败")
+    }
+
+    private fun httpCodeOf(e: Exception): Int {
+        val msg = e.message ?: return -1
+        Regex("HTTP (\\d{3})").find(msg)?.let { return it.groupValues[1].toIntOrNull() ?: -1 }
+        return -1
+    }
+
+    private fun isFatal(e: Exception): Boolean {
+        val m = (e.message ?: "").lowercase()
+        return m.contains("certificate") || m.contains("trust anchor") ||
+            m.contains("no space left") || m.contains("read-only")
+    }
+
+    private fun retryAfterOf(e: Exception): Long {
+        val m = (e.message ?: "").lowercase()
+        Regex("retry-after[^0-9]{0,4}(\\d{1,4})").find(m)?.let {
+            return (it.groupValues[1].toLongOrNull() ?: 0L) * 1000
+        }
+        return 0L
+    }
+
+    /** base 1s、指数翻倍、上限 20s，叠加 0.5~1.5 抖动，避免同步重试风暴 */
+    private fun sleepBackoff(attempt: Int, retryAfterMs: Long) {
+        val wait = if (retryAfterMs > 0) {
+            minOf(retryAfterMs, 60_000L)
+        } else {
+            val base = minOf(20_000L, 1000L * (1L shl (attempt - 1)))
+            (base * (0.5 + Math.random())).toLong()
+        }
+        try {
+            Thread.sleep(wait)
+        } catch (e: InterruptedException) {
+        }
+    }
+
+    private fun bumpConcurrency() {
+        if (successStreak.incrementAndGet() % 10 == 0) {
+            concurrencyLimit.updateAndGet { minOf(6, it + 1) }
+        }
+    }
+
+    private fun dropConcurrency() {
+        successStreak.set(0)
+        concurrencyLimit.updateAndGet { maxOf(2, it / 2) }
     }
 
     private fun fetchBytes(
