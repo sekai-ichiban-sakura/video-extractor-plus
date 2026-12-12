@@ -549,8 +549,8 @@ class MainActivity : Activity() {
         DownloadEngine.setListener { renderDownloads() }
         renderDownloads()
 
-        val incoming = intent?.dataString
-        if (incoming != null && incoming.startsWith("http")) {
+        val incoming = extractIncomingUrl(intent)
+        if (incoming != null) {
             urlEdit.setText(incoming)
             webView.loadUrl(incoming)
         } else {
@@ -558,11 +558,25 @@ class MainActivity : Activity() {
         }
     }
 
+    /** 支持三种入口：点链接（VIEW）、分享文本（SEND）、命令行传 URL */
+    private fun extractIncomingUrl(intent: android.content.Intent?): String? {
+        if (intent == null) return null
+        intent.dataString?.let { if (it.startsWith("http")) return it }
+        if (intent.action == android.content.Intent.ACTION_SEND) {
+            val text = intent.getStringExtra(android.content.Intent.EXTRA_TEXT)
+                ?: intent.getStringExtra(android.content.Intent.EXTRA_SUBJECT)
+            if (text != null) {
+                Regex("https?://[^\\s\"'<>\\u4e00-\\u9fa5]+").find(text)?.let { return it.value }
+            }
+        }
+        return null
+    }
+
     override fun onNewIntent(intent: android.content.Intent?) {
         super.onNewIntent(intent)
         setIntent(intent)
-        val incoming = intent?.dataString
-        if (incoming != null && incoming.startsWith("http")) {
+        val incoming = extractIncomingUrl(intent)
+        if (incoming != null) {
             urlEdit.setText(incoming)
             webView.loadUrl(incoming)
         }
