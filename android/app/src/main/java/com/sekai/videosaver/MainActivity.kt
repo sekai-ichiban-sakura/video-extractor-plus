@@ -1333,6 +1333,7 @@ class MainActivity : Activity() {
         popup.menu.add("复制当前链接")
         popup.menu.add("清空媒体列表")
         popup.menu.add("内置测试页")
+        popup.menu.add("电池优化白名单")
         popup.menu.add("关于 · v" + versionName())
         popup.setOnMenuItemClickListener { menuItem ->
             val title = menuItem.title.toString()
@@ -1344,6 +1345,8 @@ class MainActivity : Activity() {
                     "视频下载器 v" + versionName() + "  ·  内核 Chromium",
                     Toast.LENGTH_SHORT
                 ).show()
+
+                title == "电池优化白名单" -> requestBatteryWhitelist()
                 title == "刷新" -> webView.reload()
                 title == "内置测试页" -> webView.loadUrl("file:///android_asset/selftest.html")
                 title == "复制当前链接" -> {
@@ -1360,6 +1363,36 @@ class MainActivity : Activity() {
             true
         }
         popup.show()
+    }
+
+    /** 申请加入电池优化白名单，避免后台下载被系统冻结 */
+    private fun requestBatteryWhitelist() {
+        if (Build.VERSION.SDK_INT < 23) {
+            Toast.makeText(this, "当前系统无需设置", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val pm = getSystemService(Context.POWER_SERVICE) as android.os.PowerManager
+        if (pm.isIgnoringBatteryOptimizations(packageName)) {
+            Toast.makeText(this, "已在白名单中，后台不会被限制", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val direct = android.content.Intent(
+            android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+            android.net.Uri.parse("package:" + packageName)
+        )
+        try {
+            startActivity(direct)
+        } catch (e: Exception) {
+            try {
+                startActivity(
+                    android.content.Intent(
+                        android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS
+                    )
+                )
+            } catch (e2: Exception) {
+                Toast.makeText(this, "系统不支持该设置项", Toast.LENGTH_SHORT).show()
+            }
+        }
     }
 
     private fun versionName(): String = try {
@@ -1448,6 +1481,12 @@ class MainActivity : Activity() {
         } else {
             super.onBackPressed()
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // 回到前台时同步一次下载状态与进度条
+        if (this::strip.isInitialized) renderDownloads()
     }
 
     override fun onDestroy() {

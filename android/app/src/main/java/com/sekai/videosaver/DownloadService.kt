@@ -56,7 +56,19 @@ class DownloadService : Service() {
         }
         handler.removeCallbacks(ticker)
         handler.post(ticker)
-        return START_NOT_STICKY
+        return START_STICKY
+    }
+
+    /**
+     * 用户在最近任务里把 App 划掉时触发。
+     * 这里不做任何处理，服务继续跑——下载不该因为划掉界面而停。
+     */
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        val active = DownloadEngine.snapshot().filter { it.isActive }
+        if (active.isNotEmpty()) {
+            notifyProgress(active)
+        }
+        super.onTaskRemoved(rootIntent)
     }
 
     override fun onDestroy() {
